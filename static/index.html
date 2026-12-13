@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music Decode — Local Stem Separator</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+        </div>
+        <div>
+          <h1>Music Decode</h1>
+          <p class="subtitle">100% Local AI Vocal &amp; Instrument Separation</p>
+        </div>
+      </div>
+
+      <div class="system-pills" id="system-pills">
+        <span class="pill pill-muted">Checking local hardware…</span>
+      </div>
+    </header>
+
+    <main class="workspace-grid">
+      <section class="left-column">
+        <div class="card upload-card">
+          <h2>1. Upload Track</h2>
+          <form id="separate-form">
+            <label class="dropzone" id="dropzone" for="audio-input">
+              <input
+                type="file"
+                id="audio-input"
+                name="file"
+                accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus,.wma"
+                hidden
+              />
+              <div class="dropzone-icon" aria-hidden="true">♪</div>
+              <div class="dropzone-text" id="dropzone-text">
+                <strong>Drop an audio file here</strong> or click to browse
+              </div>
+              <div class="dropzone-hint">MP3, WAV, FLAC, M4A, OGG, OPUS</div>
+            </label>
+
+            <div class="section-label">2. Separation Mode</div>
+            <div class="preset-grid" id="preset-grid">
+              <label class="preset-option selected">
+                <input type="radio" name="preset" value="2stem" checked />
+                <span class="preset-title">2 Stems (Vocals + Instrumental)</span>
+                <span class="preset-desc">Fastest &amp; lightest — MDX-Net ONNX</span>
+              </label>
+              <label class="preset-option">
+                <input type="radio" name="preset" value="4stem" />
+                <span class="preset-title">4 Stems (Vocals, Drums, Bass, Other)</span>
+                <span class="preset-desc">Multi-instrument split — HTDemucs</span>
+              </label>
+              <label class="preset-option">
+                <input type="radio" name="preset" value="6stem" />
+                <span class="preset-title">6 Stems (+ Guitar &amp; Piano)</span>
+                <span class="preset-desc">Full band split — HTDemucs 6s</span>
+              </label>
+            </div>
+
+            <div class="controls-row">
+              <label class="field">
+                <span>Output Format</span>
+                <select name="output_format" id="output-format">
+                  <option value="wav" selected>WAV (Lossless)</option>
+                  <option value="mp3">MP3 (Smaller size)</option>
+                  <option value="flac">FLAC (Compressed lossless)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Compute Device</span>
+                <select name="device" id="device-select">
+                  <option value="auto" selected>Auto (Smart GPU / CPU)</option>
+                  <option value="gpu">GPU (CUDA / ONNX)</option>
+                  <option value="cpu">CPU Only (Safe fallback)</option>
+                </select>
+              </label>
+            </div>
+
+            <button type="submit" class="btn-primary" id="submit-btn" disabled>
+              Separate Stems
+            </button>
+          </form>
+
+          <div class="status-banner hidden" id="active-status"></div>
+        </div>
+
+        <div class="card history-card">
+          <div class="card-header-row">
+            <h2>Recent Separations</h2>
+            <button type="button" class="btn-ghost btn-sm" id="refresh-jobs-btn">Refresh</button>
+          </div>
+          <div class="jobs-list" id="jobs-list">
+            <div class="empty-state">No separations yet. Upload a track above to begin.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="right-column">
+        <div class="card mixer-card" id="mixer-card">
+          <div class="mixer-empty" id="mixer-empty">
+            <div class="mixer-empty-icon">🎛️</div>
+            <h3>Studio Stem Mixer</h3>
+            <p>
+              Separate a song or choose a completed job from the left to play, mute, solo,
+              mix, and download individual instrument and vocal stems in tight sync.
+            </p>
+          </div>
+
+          <div class="mixer-content hidden" id="mixer-content">
+            <div class="mixer-header">
+              <div>
+                <h2 id="mixer-title">Track Title</h2>
+                <div class="mixer-meta" id="mixer-meta"></div>
+              </div>
+              <div class="mixer-header-actions">
+                <a class="btn-secondary btn-sm" id="download-all-btn" href="#" download>
+                  Download All (.zip)
+                </a>
+                <button type="button" class="btn-danger-ghost btn-sm" id="delete-job-btn">
+                  Delete
+                </button>
+              </div>
+            </div>
+
+            <div class="transport-bar">
+              <button type="button" class="btn-play" id="play-pause-btn" disabled>
+                ▶ Play
+              </button>
+              <button type="button" class="btn-ghost btn-sm" id="stop-btn" disabled>
+                ■ Stop
+              </button>
+              <div class="timeline-wrap">
+                <input
+                  type="range"
+                  id="seek-slider"
+                  min="0"
+                  max="100"
+                  step="0.05"
+                  value="0"
+                  disabled
+                />
+                <div class="time-readout">
+                  <span id="current-time">0:00</span>
+                  <span id="total-time">0:00</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="quick-mix-bar">
+              <span>Quick Mix:</span>
+              <button type="button" class="chip-btn" data-quickmix="all">All Stems</button>
+              <button type="button" class="chip-btn" data-quickmix="vocals-only">Vocals Only</button>
+              <button type="button" class="chip-btn" data-quickmix="no-vocals">Instrumental / Karaoke</button>
+            </div>
+
+            <div class="decoder-status hidden" id="decoder-status"></div>
+
+            <div class="stems-container" id="stems-container"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
