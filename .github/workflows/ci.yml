@@ -27,4 +27,4 @@ jobs:
           pip install fastapi uvicorn python-multipart soundfile numpy pytest httpx
 
       - name: Run unit and API tests
-        run: pytest -v
+        run: python -m pytest -v
