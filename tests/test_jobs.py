@@ -21,7 +21,7 @@ def test_job_manager_persists_completed_job_and_builds_zip(tmp_path: Path) -> No
     source.write_bytes(b"RIFFdemo")
 
     def fake_runner(job, src_path: Path, out_dir: Path, update_stage):
-        update_stage("Separating test stems")
+        update_stage("Separating test stems", 50, 60.0)
         vocals = out_dir / "demo_(Vocals).wav"
         inst = out_dir / "demo_(Instrumental).wav"
         vocals.write_bytes(b"vocals-data")
@@ -50,12 +50,15 @@ def test_job_manager_persists_completed_job_and_builds_zip(tmp_path: Path) -> No
         model_name="test-model",
         output_format="wav",
         device_requested="cpu",
+        duration_seconds=120.0,
     )
 
     manager._queue.join()
     fetched = manager.get_job(job.job_id)
     assert fetched is not None
     assert fetched.status == "completed"
+    assert fetched.progress_percent == 100
+    assert fetched.covered_seconds == 120.0
     assert fetched.device_used == "cpu"
     assert len(fetched.stems) == 2
 

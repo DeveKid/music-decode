@@ -224,17 +224,46 @@ function formatElapsed(job) {
   if (!job.started_at) return "";
   const ms = Date.now() - Date.parse(job.started_at);
   if (!Number.isFinite(ms) || ms < 0) return "";
-  return ` · ${formatTime(ms / 1000)}`;
+  return formatTime(ms / 1000);
+}
+
+function formatCoverageText(job) {
+  const dur = Number(job.duration_seconds);
+  const cov = Number(job.covered_seconds || 0);
+  if (Number.isFinite(dur) && dur > 0) {
+    const clampedCov = Math.min(dur, Math.max(0, cov));
+    return `${formatTime(clampedCov)} / ${formatTime(dur)} (${Math.round(clampedCov)}s / ${Math.round(dur)}s covered)`;
+  }
+  if (cov > 0) {
+    return `${Math.round(cov)}s covered`;
+  }
+  return "";
 }
 
 function updateJobStatusUI(job) {
   if (job.status === "queued") {
     showStatusBanner(`Queued "${job.original_filename}"…`, "info");
-  } else if (job.status === "running") {
-    showStatusBanner(
-      `${job.stage || "Separating stems"} (${job.original_filename}${formatElapsed(job)})…`,
-      "info"
-    );
+    return;
+  }
+  if (job.status === "running") {
+    const pct = Math.max(0, Math.min(100, Number(job.progress_percent || 0)));
+    const coverage = formatCoverageText(job);
+    const elapsed = formatElapsed(job);
+    const title = job.stage || `Separating "${job.original_filename}"`;
+    el.activeStatus.className = "status-banner info";
+    el.activeStatus.innerHTML = `
+      <div class="progress-header">
+        <span class="progress-title">${escapeHtml(title)}</span>
+        <span class="progress-pct">${pct}%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style="width: ${pct}%"></div>
+      </div>
+      <div class="progress-metrics">
+        <span>${escapeHtml(coverage || job.original_filename)}</span>
+        <span>${elapsed ? `Elapsed ${escapeHtml(elapsed)}` : ""}</span>
+      </div>
+    `;
   }
 }
 
@@ -266,8 +295,13 @@ function renderJobsList() {
           : "badge-running";
       const subParts = [job.preset_label || job.preset];
       if (job.output_format) subParts.push(job.output_format.toUpperCase());
-      if (job.status === "running" && job.stage) {
-        subParts.push(`${job.stage}${formatElapsed(job)}`);
+      if (job.status === "running") {
+        const pct = Math.max(0, Math.min(100, Number(job.progress_percent || 0)));
+        const covText = formatCoverageText(job);
+        subParts.push(covText ? `${pct}% · ${covText}` : `${pct}% · ${job.stage || "Running"}`);
+      } else if (job.status === "completed" && job.duration_seconds) {
+        const durText = `${Math.round(job.duration_seconds)}s (${formatTime(job.duration_seconds)})`;
+        subParts.push(job.elapsed_seconds ? `${durText} covered in ${job.elapsed_seconds}s` : durText);
       } else if (job.elapsed_seconds) {
         subParts.push(`${job.elapsed_seconds}s`);
       }

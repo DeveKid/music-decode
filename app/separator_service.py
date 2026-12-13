@@ -20,8 +20,8 @@ from app.config import (
     PRESETS,
     SeparationPreset,
 )
-from app.ffmpeg_utils import ensure_ffmpeg_on_path
-from app.jobs import JobRecord, StemInfo
+from app.ffmpeg_utils import ensure_ffmpeg_on_path, probe_audio_duration
+from app.jobs import JobRecord, ProgressCallback, StemInfo
 
 
 _STEM_ORDER = {
@@ -165,7 +165,7 @@ def _sha256_matches(path: Path, expected_sha256: str | None) -> bool:
 
 def ensure_preset_models_downloaded(
     preset: SeparationPreset,
-    stage_callback: Callable[[str], None] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> None:
     """Download missing preset models from fast HuggingFace mirrors with SHA-256 checks."""
     import requests
@@ -202,19 +202,23 @@ def ensure_preset_models_downloaded(
                             fp.write(chunk)
                             downloaded += len(chunk)
                             now = time.perf_counter()
-                            if stage_callback and (now - last_notify >= 0.5 or (total and downloaded >= total)):
+                            if progress_callback and (now - last_notify >= 0.5 or (total and downloaded >= total)):
                                 last_notify = now
                                 speed_mb = downloaded / max(now - started, 0.01) / (1024 * 1024)
                                 done_mb = downloaded / (1024 * 1024)
                                 if total > 0:
                                     pct = min(100, int(downloaded * 100 / total))
                                     total_mb = total / (1024 * 1024)
-                                    stage_callback(
-                                        f"Downloading {filename}: {pct}% ({done_mb:.1f}/{total_mb:.1f} MB @ {speed_mb:.2f} MB/s)"
+                                    progress_callback(
+                                        f"Downloading {filename} ({done_mb:.1f}/{total_mb:.1f} MB @ {speed_mb:.2f} MB/s)",
+                                        pct,
+                                        0.0,
                                     )
                                 else:
-                                    stage_callback(
-                                        f"Downloading {filename}: {done_mb:.1f} MB @ {speed_mb:.2f} MB/s"
+                                    progress_callback(
+                                        f"Downloading {filename} ({done_mb:.1f} MB @ {speed_mb:.2f} MB/s)",
+                                        None,
+                                        0.0,
                                     )
 
                 if not _sha256_matches(partial, expected):
@@ -234,11 +238,11 @@ def _build_separator(
     output_format: str,
     use_gpu: bool,
     low_vram: bool,
-    stage_callback: Callable[[str], None] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ):
     from audio_separator.separator import Separator
 
-    ensure_preset_models_downloaded(preset, stage_callback=stage_callback)
+    ensure_preset_models_downloaded(preset, progress_callback=progress_callback)
 
     if use_gpu and low_vram:
         os.environ["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
@@ -286,41 +290,190 @@ def _build_separator(
     return separator
 
 
+class UnifiedAudioProgress:
+    """Computes unified monotonic percentage and audio-seconds covered across chunks."""
+
+    def __init__(
+        self,
+        *,
+        total_seconds: float | None,
+        device_tag: str,
+        preset_label: str,
+        notify: ProgressCallback,
+    ) -> None:
+        self.total_seconds = float(total_seconds) if total_seconds and total_seconds > 0 else None
+        self.device_tag = device_tag
+        self.preset_label = preset_label
+        self.notify = notify
+        self.chunk_durations: list[float] = [self.total_seconds] if self.total_seconds else [1.0]
+        self.chunk_index = 0
+        self.is_chunked = False
+        self.max_covered = 0.0
+        self.suppress_tqdm = False
+        self._last_emit = 0.0
+
+    def set_chunks(self, chunk_duration_seconds: float, num_chunks: int) -> None:
+        self.is_chunked = True
+        self.chunk_index = 0
+        if self.total_seconds and chunk_duration_seconds > 0 and num_chunks > 0:
+            self.chunk_durations = [
+                max(0.1, min(chunk_duration_seconds, self.total_seconds - i * chunk_duration_seconds))
+                for i in range(num_chunks)
+            ]
+        else:
+            self.chunk_durations = [1.0] * max(1, num_chunks)
+        self.notify(
+            f"Separating stems on {self.device_tag} ({self.preset_label})",
+            1,
+            0.0,
+        )
+
+    def update_tqdm(self, done: int, total: int, force: bool = False) -> None:
+        if self.suppress_tqdm or total <= 0:
+            return
+        now = time.perf_counter()
+        if not force and now - self._last_emit < 0.5 and done < total:
+            return
+        self._last_emit = now
+
+        frac = min(1.0, max(0.0, done / total))
+        idx = min(self.chunk_index, len(self.chunk_durations) - 1)
+
+        if self.total_seconds:
+            base = sum(self.chunk_durations[:idx])
+            covered = min(self.total_seconds, base + frac * self.chunk_durations[idx])
+            self.max_covered = max(self.max_covered, covered)
+            pct = min(98, max(1, int(round(self.max_covered * 100 / self.total_seconds))))
+            self.notify(
+                f"Separating stems on {self.device_tag} ({self.preset_label})",
+                pct,
+                round(self.max_covered, 1),
+            )
+        else:
+            pct = min(98, max(1, int(round(((idx + frac) / max(1, len(self.chunk_durations))) * 100))))
+            self.notify(
+                f"Separating stems on {self.device_tag} ({self.preset_label})",
+                pct,
+                None,
+            )
+
+    def advance_chunk(self) -> None:
+        if self.total_seconds and self.chunk_index < len(self.chunk_durations):
+            self.max_covered = max(
+                self.max_covered,
+                min(self.total_seconds, sum(self.chunk_durations[: self.chunk_index + 1])),
+            )
+        self.chunk_index += 1
+
+    def on_merging(self) -> None:
+        if self.total_seconds:
+            self.max_covered = self.total_seconds
+            self.notify("Merging & saving stems", 99, round(self.total_seconds, 1))
+        else:
+            self.notify("Merging & saving stems", 99, None)
+
+
+def _probe_duration_fallback(source_path: Path) -> float | None:
+    duration = probe_audio_duration(source_path)
+    if duration is not None:
+        return duration
+    try:
+        import soundfile as sf
+
+        return round(float(sf.info(str(source_path)).duration), 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @contextlib.contextmanager
 def _track_inference_progress(
-    stage_callback: Callable[[str], None] | None,
-    base_label: str,
+    separator,
+    tracker: UnifiedAudioProgress,
 ) -> Iterator[None]:
-    """Forward MDX chunk tqdm updates to stage_callback cleanly."""
-    if not stage_callback:
-        yield
-        return
+    """Track chunked and single-pass separation into unified seconds + percentage."""
+    patched_modules: list[tuple[object, str, object]] = []
+
+    def wrap_tqdm_module(mod: object) -> None:
+        if not hasattr(mod, "tqdm"):
+            return
+        orig_tqdm = getattr(mod, "tqdm")
+
+        class ProgressTqdm(orig_tqdm):
+            def update(self, n: int = 1):
+                res = super().update(n)
+                if self.total:
+                    tracker.update_tqdm(self.n, self.total, force=(self.n >= self.total))
+                return res
+
+        patched_modules.append((mod, "tqdm", orig_tqdm))
+        setattr(mod, "tqdm", ProgressTqdm)
+
+    for mod_name in (
+        "audio_separator.separator.architectures.mdx_separator",
+        "audio_separator.separator.uvr_lib_v5.demucs.apply",
+        "audio_separator.separator.uvr_lib_v5.demucs.utils",
+    ):
+        try:
+            mod = __import__(mod_name, fromlist=["tqdm"])
+            wrap_tqdm_module(mod)
+        except Exception:  # noqa: BLE001
+            continue
 
     try:
-        import audio_separator.separator.architectures.mdx_separator as mdx_mod
+        import audio_separator.separator.audio_chunking as chunk_mod
+
+        orig_split = chunk_mod.AudioChunker.split_audio
+        orig_merge = chunk_mod.AudioChunker.merge_chunks
+
+        def tracked_split(self_chunker, input_path, output_dir):
+            paths = orig_split(self_chunker, input_path, output_dir)
+            tracker.set_chunks(self_chunker.chunk_duration_ms / 1000.0, len(paths))
+            return paths
+
+        def tracked_merge(self_chunker, chunk_paths, output_path):
+            tracker.on_merging()
+            return orig_merge(self_chunker, chunk_paths, output_path)
+
+        patched_modules.append((chunk_mod.AudioChunker, "split_audio", orig_split))
+        patched_modules.append((chunk_mod.AudioChunker, "merge_chunks", orig_merge))
+        chunk_mod.AudioChunker.split_audio = tracked_split
+        chunk_mod.AudioChunker.merge_chunks = tracked_merge
     except Exception:  # noqa: BLE001
-        yield
-        return
+        pass
 
-    orig_tqdm = mdx_mod.tqdm
-    last_emit = 0.0
+    model_instance = getattr(separator, "model_instance", None)
+    if model_instance is not None and hasattr(model_instance, "demix"):
+        orig_demix = model_instance.demix
 
-    class ProgressTqdm(orig_tqdm):
-        def update(self, n: int = 1):
-            nonlocal last_emit
-            res = super().update(n)
-            now = time.perf_counter()
-            if self.total and (now - last_emit >= 0.5 or self.n >= self.total):
-                last_emit = now
-                pct = min(100, int(self.n * 100 / self.total))
-                stage_callback(f"{base_label}: {pct}% ({self.n}/{self.total})")
-            return res
+        def tracked_demix(mix, is_match_mix=False):
+            prev = tracker.suppress_tqdm
+            tracker.suppress_tqdm = bool(is_match_mix)
+            try:
+                return orig_demix(mix, is_match_mix=is_match_mix)
+            finally:
+                tracker.suppress_tqdm = prev
 
-    mdx_mod.tqdm = ProgressTqdm
+        patched_modules.append((model_instance, "demix", orig_demix))
+        model_instance.demix = tracked_demix
+
+    if hasattr(separator, "_separate_file"):
+        orig_separate_file = separator._separate_file
+
+        def tracked_separate_file(audio_file_path, custom_output_names=None, return_numpy=False):
+            try:
+                return orig_separate_file(audio_file_path, custom_output_names, return_numpy=return_numpy)
+            finally:
+                if tracker.is_chunked:
+                    tracker.advance_chunk()
+
+        patched_modules.append((separator, "_separate_file", orig_separate_file))
+        separator._separate_file = tracked_separate_file
+
     try:
         yield
     finally:
-        mdx_mod.tqdm = orig_tqdm
+        for target, attr, orig in reversed(patched_modules):
+            setattr(target, attr, orig)
 
 
 def _run_separation_pass(
@@ -332,20 +485,26 @@ def _run_separation_pass(
     use_gpu: bool,
     low_vram: bool,
     device_tag: str,
-    notify: Callable[[str], None],
+    total_seconds: float | None,
+    notify: ProgressCallback,
 ) -> list[str]:
-    notify(f"Loading {preset.model_name} on {device_tag}")
+    notify(f"Preparing {preset.model_name} on {device_tag}", 0, 0.0)
     separator = _build_separator(
         preset=preset,
         output_dir=output_dir,
         output_format=output_format,
         use_gpu=use_gpu,
         low_vram=low_vram,
-        stage_callback=notify,
+        progress_callback=notify,
     )
-    base_label = f"Separating stems on {device_tag} ({preset.label})"
-    notify(base_label)
-    with _track_inference_progress(notify, base_label):
+    tracker = UnifiedAudioProgress(
+        total_seconds=total_seconds,
+        device_tag=device_tag,
+        preset_label=preset.label,
+        notify=notify,
+    )
+    notify(f"Separating stems on {device_tag} ({preset.label})", 0, 0.0)
+    with _track_inference_progress(separator, tracker):
         return separator.separate(str(source_path))
 
 
@@ -357,7 +516,9 @@ def separate_audio_file(
     output_format: str = "wav",
     device_mode: str = "auto",
     job_id: str | None = None,
+    duration_seconds: float | None = None,
     stage_callback: Callable[[str], None] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[list[StemInfo], str]:
     """Run local stem separation and return ordered StemInfo entries + device label."""
     if preset_key not in PRESETS:
@@ -375,9 +536,12 @@ def separate_audio_file(
         raise RuntimeError("GPU mode requested, but CUDA is not available on this machine.")
 
     try_gpu = cuda_available and device_mode in ("auto", "gpu")
+    total_seconds = duration_seconds if duration_seconds is not None else _probe_duration_fallback(source_path)
 
-    def notify(msg: str) -> None:
-        if stage_callback:
+    def notify(msg: str, pct: int | None = None, covered: float | None = None) -> None:
+        if progress_callback:
+            progress_callback(msg, pct, covered)
+        elif stage_callback:
             stage_callback(msg)
 
     raw_outputs: list[str]
@@ -396,6 +560,7 @@ def separate_audio_file(
                 use_gpu=True,
                 low_vram=low_vram,
                 device_tag="GPU",
+                total_seconds=total_seconds,
                 notify=notify,
             )
             device_used = gpu_label
@@ -405,7 +570,7 @@ def separate_audio_file(
                 raise
             for leftover in output_dir.glob(f"*.{output_format.lower()}"):
                 leftover.unlink(missing_ok=True)
-            notify("GPU memory/runtime limit hit; retrying cleanly on CPU")
+            notify("GPU memory/runtime limit hit; retrying cleanly on CPU", 0, 0.0)
             raw_outputs = _run_separation_pass(
                 preset=preset,
                 source_path=source_path,
@@ -414,6 +579,7 @@ def separate_audio_file(
                 use_gpu=False,
                 low_vram=False,
                 device_tag="CPU",
+                total_seconds=total_seconds,
                 notify=notify,
             )
             device_used = "cpu (auto-fallback)"
@@ -428,6 +594,7 @@ def separate_audio_file(
             use_gpu=False,
             low_vram=False,
             device_tag="CPU",
+            total_seconds=total_seconds,
             notify=notify,
         )
         device_used = "cpu"
@@ -465,7 +632,7 @@ def run_job(
     job: JobRecord,
     source_path: Path,
     output_dir: Path,
-    stage_callback: Callable[[str], None],
+    progress_callback: ProgressCallback,
 ) -> tuple[list[StemInfo], str]:
     """JobManager runner adapter."""
     return separate_audio_file(
@@ -475,5 +642,6 @@ def run_job(
         output_format=job.output_format,
         device_mode=job.device_requested,
         job_id=job.job_id,
-        stage_callback=stage_callback,
+        duration_seconds=job.duration_seconds,
+        progress_callback=progress_callback,
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.separator_service import (
+    UnifiedAudioProgress,
     _is_gpu_memory_error,
     detect_hardware,
     extract_stem_label,
@@ -86,3 +87,40 @@ def test_separate_auto_falls_back_to_cpu_on_gpu_oom(tmp_path: Path, monkeypatch)
     assert calls == [True, False]
     assert device_used == "cpu (auto-fallback)"
     assert [s.label for s in stems] == ["Vocals", "Instrumental"]
+
+
+def test_unified_audio_progress_tracks_seconds_monotonically_across_chunks() -> None:
+    events: list[tuple[str, int | None, float | None]] = []
+    tracker = UnifiedAudioProgress(
+        total_seconds=450.0,
+        device_tag="GPU",
+        preset_label="2 Stems",
+        notify=lambda msg, pct, cov: events.append((msg, pct, cov)),
+    )
+
+    # Simulate 3 chunks: 180s, 180s, 90s
+    tracker.set_chunks(180.0, 3)
+    assert tracker.chunk_durations == [180.0, 180.0, 90.0]
+
+    # Halfway through chunk 1 -> 90s / 450s = 20%
+    tracker.update_tqdm(50, 100, force=True)
+    assert events[-1][1:] == (20, 90.0)
+
+    # Suppress match_mix pass so progress does not reset or move backward
+    tracker.suppress_tqdm = True
+    tracker.update_tqdm(1, 100, force=True)
+    assert events[-1][1:] == (20, 90.0)
+    tracker.suppress_tqdm = False
+
+    # Complete chunk 1, move halfway through chunk 2 -> 180 + 90 = 270s / 450s = 60%
+    tracker.advance_chunk()
+    tracker.update_tqdm(50, 100, force=True)
+    assert events[-1][1:] == (60, 270.0)
+
+    # Complete chunk 2, finish chunk 3 -> 450s / 450s (capped at 98% until merge)
+    tracker.advance_chunk()
+    tracker.update_tqdm(100, 100, force=True)
+    assert events[-1][1:] == (98, 450.0)
+
+    tracker.on_merging()
+    assert events[-1][1:] == (99, 450.0)

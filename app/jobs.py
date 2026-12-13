@@ -56,6 +56,8 @@ class JobRecord:
     started_at: str | None = None
     elapsed_seconds: float | None = None
     duration_seconds: float | None = None
+    covered_seconds: float = 0.0
+    progress_percent: int = 0
     error: str | None = None
     stems: list[StemInfo] = field(default_factory=list)
 
@@ -81,12 +83,15 @@ class JobRecord:
             started_at=data.get("started_at"),
             elapsed_seconds=data.get("elapsed_seconds"),
             duration_seconds=data.get("duration_seconds"),
+            covered_seconds=float(data.get("covered_seconds") or 0.0),
+            progress_percent=int(data.get("progress_percent") or 0),
             error=data.get("error"),
             stems=stems,
         )
 
 
-RunnerFn = Callable[[JobRecord, Path, Path, Callable[[str], None]], tuple[list[StemInfo], str]]
+ProgressCallback = Callable[[str, int | None, float | None], None]
+RunnerFn = Callable[[JobRecord, Path, Path, ProgressCallback], tuple[list[StemInfo], str]]
 
 
 class JobManager:
@@ -204,6 +209,8 @@ class JobManager:
             job.error = None
             job.started_at = None
             job.elapsed_seconds = None
+            job.covered_seconds = 0.0
+            job.progress_percent = 0
             job.device_used = None
             job.stems = []
             self._save_job(job)
@@ -237,11 +244,21 @@ class JobManager:
                     zf.write(stem_path, arcname=stem.filename)
         return zip_path
 
-    def _update_stage(self, job_id: str, stage: str) -> None:
+    def _update_stage(
+        self,
+        job_id: str,
+        stage: str,
+        progress_percent: int | None = None,
+        covered_seconds: float | None = None,
+    ) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job:
                 job.stage = stage
+                if progress_percent is not None:
+                    job.progress_percent = max(0, min(100, int(progress_percent)))
+                if covered_seconds is not None:
+                    job.covered_seconds = round(max(0.0, float(covered_seconds)), 1)
                 self._save_job(job)
 
     def _worker_loop(self) -> None:
@@ -256,6 +273,8 @@ class JobManager:
                     job.status = "running"
                     job.started_at = datetime.now(timezone.utc).isoformat()
                     job.stage = "Preparing model & audio"
+                    job.progress_percent = 0
+                    job.covered_seconds = 0.0
                     self._save_job(job)
 
                 out_dir = self._outputs_dir / job_id
@@ -264,13 +283,18 @@ class JobManager:
                     job,
                     source_path,
                     out_dir,
-                    lambda msg: self._update_stage(job_id, msg),
+                    lambda msg, pct=None, cov=None: self._update_stage(
+                        job_id, msg, pct, cov
+                    ),
                 )
 
                 elapsed = round(time.perf_counter() - started, 2)
                 with self._lock:
                     job.status = "completed"
                     job.stage = "Completed"
+                    job.progress_percent = 100
+                    if job.duration_seconds is not None:
+                        job.covered_seconds = round(job.duration_seconds, 1)
                     job.stems = stems
                     job.device_used = device_used
                     job.elapsed_seconds = elapsed

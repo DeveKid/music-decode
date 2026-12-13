@@ -58,6 +58,24 @@ def main(argv: list[str] | None = None) -> int:
         else f"Hardware: CPU ({hw['cpu_cores']} threads)"
     )
 
+    def format_duration(sec: float) -> str:
+        total = max(0, int(sec))
+        return f"{total // 60}:{total % 60:02d}"
+
+    def print_progress(msg: str, pct: int | None, covered: float | None) -> None:
+        if pct is not None and covered is not None and total_duration:
+            print(
+                f"[{pct:3d}%] {covered:.1f}s / {total_duration:.1f}s "
+                f"({format_duration(covered)} / {format_duration(total_duration)}) - {msg}"
+            )
+        elif pct is not None:
+            print(f"[{pct:3d}%] {msg}")
+        else:
+            print(f"[status] {msg}")
+
+    from app.ffmpeg_utils import probe_audio_duration
+
+    total_duration = probe_audio_duration(input_path)
     out_dir = (args.out_dir or (OUTPUTS_DIR / f"cli_{input_path.stem}")).resolve()
     stems, device_used = separate_audio_file(
         source_path=input_path,
@@ -65,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         preset_key=args.mode,
         output_format=args.output_format,
         device_mode=args.device,
-        stage_callback=lambda msg: print(f"[status] {msg}"),
+        duration_seconds=total_duration,
+        progress_callback=print_progress,
     )
 
     print(f"\nDone using {device_used}. Output directory: {out_dir}")
