@@ -43,8 +43,13 @@ def test_health_and_presets_endpoints(tmp_path: Path, monkeypatch) -> None:
 
         presets = client.get("/api/presets")
         assert presets.status_code == 200
-        keys = [p["key"] for p in presets.json()["presets"]]
+        payload = presets.json()
+        keys = [p["key"] for p in payload["presets"]]
         assert keys == ["2stem", "4stem", "6stem"]
+        model_names = [m["filename"] for m in payload["models"]]
+        assert "UVR-MDX-NET-Inst_HQ_3.onnx" in model_names
+        assert "htdemucs.yaml" in model_names
+        assert "model_bs_roformer_ep_317_sdr_12.9755.ckpt" in model_names
 
 
 def test_upload_validation_and_job_lifecycle(tmp_path: Path, monkeypatch) -> None:
@@ -56,12 +61,30 @@ def test_upload_validation_and_job_lifecycle(tmp_path: Path, monkeypatch) -> Non
         )
         assert bad.status_code == 400
 
+        wrong_model = client.post(
+            "/api/separate",
+            files={"file": ("track.wav", io.BytesIO(b"RIFF1234"), "audio/wav")},
+            data={
+                "preset": "2stem",
+                "model_name": "htdemucs.yaml",
+                "output_format": "wav",
+                "device": "cpu",
+            },
+        )
+        assert wrong_model.status_code == 400
+
         res = client.post(
             "/api/separate",
             files={"file": ("track.wav", io.BytesIO(b"RIFF1234"), "audio/wav")},
-            data={"preset": "2stem", "output_format": "wav", "device": "cpu"},
+            data={
+                "preset": "2stem",
+                "model_name": "UVR-MDX-NET-Inst_HQ_4.onnx",
+                "output_format": "wav",
+                "device": "cpu",
+            },
         )
         assert res.status_code == 200
+        assert res.json()["model_name"] == "UVR-MDX-NET-Inst_HQ_4.onnx"
         job_id = res.json()["job_id"]
 
         client.app.state.job_manager._queue.join()

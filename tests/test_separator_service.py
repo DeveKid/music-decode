@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from app.config import resolve_model_choice
 from app.separator_service import (
     UnifiedAudioProgress,
     _is_gpu_memory_error,
@@ -124,3 +127,17 @@ def test_unified_audio_progress_tracks_seconds_monotonically_across_chunks() -> 
 
     tracker.on_merging()
     assert events[-1][1:] == (99, 450.0)
+
+
+def test_resolve_model_choice_defaults_and_validation() -> None:
+    default_2 = resolve_model_choice("2stem")
+    assert default_2.filename == "UVR-MDX-NET-Inst_HQ_3.onnx"
+
+    roformer = resolve_model_choice("2stem", "model_bs_roformer_ep_317_sdr_12.9755.ckpt")
+    assert roformer.architecture == "RoFormer"
+
+    with pytest.raises(ValueError):
+        resolve_model_choice("4stem", "UVR-MDX-NET-Inst_HQ_3.onnx")
+
+    with pytest.raises(ValueError):
+        resolve_model_choice("2stem", "nonexistent-model.onnx")

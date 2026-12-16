@@ -1,11 +1,11 @@
 const STEM_COLORS = {
-  Vocals: "#38bdf8",
-  Instrumental: "#a78bfa",
-  Drums: "#fb923c",
-  Bass: "#34d399",
-  Guitar: "#f472b6",
-  Piano: "#facc15",
-  Other: "#94a3b8",
+  Vocals: "#0284c7",
+  Instrumental: "#6366f1",
+  Drums: "#ea580c",
+  Bass: "#059669",
+  Guitar: "#db2777",
+  Piano: "#ca8a04",
+  Other: "#64748b",
 };
 
 const state = {
@@ -13,10 +13,14 @@ const state = {
   activeJobId: null,
   pollTimer: null,
   jobs: [],
+  models: [],
+  selectedPreset: "2stem",
+  selectedModel: "",
+  hardware: null,
   mixer: {
     job: null,
     audioCtx: null,
-    stems: [], // { name, filename, url, size_bytes, buffer, gainNode, volume, muted, soloed }
+    stems: [],
     sources: [],
     isPlaying: false,
     startTime: 0,
@@ -28,11 +32,17 @@ const state = {
 
 const el = {
   systemPills: document.getElementById("system-pills"),
+  themeToggle: document.getElementById("theme-toggle"),
+  themeIcon: document.getElementById("theme-icon"),
+  themeLabel: document.getElementById("theme-label"),
   form: document.getElementById("separate-form"),
   dropzone: document.getElementById("dropzone"),
   dropzoneText: document.getElementById("dropzone-text"),
   audioInput: document.getElementById("audio-input"),
-  presetGrid: document.getElementById("preset-grid"),
+  presetTabs: document.getElementById("preset-tabs"),
+  modelList: document.getElementById("model-list"),
+  modelCountHint: document.getElementById("model-count-hint"),
+  modelVramWarning: document.getElementById("model-vram-warning"),
   outputFormat: document.getElementById("output-format"),
   deviceSelect: document.getElementById("device-select"),
   submitBtn: document.getElementById("submit-btn"),
@@ -73,10 +83,34 @@ function formatTime(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function initTheme() {
+  const saved = localStorage.getItem("music_decode_theme") || "light";
+  applyTheme(saved);
+  el.themeToggle.addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    applyTheme(next);
+    localStorage.setItem("music_decode_theme", next);
+    redrawAllWaveforms();
+  });
+}
+
+function applyTheme(theme) {
+  if (theme === "dark") {
+    document.documentElement.setAttribute("data-theme", "dark");
+    el.themeIcon.textContent = "☀";
+    el.themeLabel.textContent = "Light";
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    el.themeIcon.textContent = "☾";
+    el.themeLabel.textContent = "Dark";
+  }
+}
+
 async function fetchHealth() {
   try {
     const res = await fetch("/api/health");
     const data = await res.json();
+    state.hardware = data;
     const pills = [];
 
     if (data.gpu?.cuda_available) {
@@ -93,13 +127,89 @@ async function fetchHealth() {
       pills.push(`<span class="pill pill-warn">FFmpeg Missing</span>`);
     }
 
-    if (data.onnx_cuda_available) {
-      pills.push(`<span class="pill pill-ok">ONNX CUDA</span>`);
-    }
-
     el.systemPills.innerHTML = pills.join("");
+    updateModelVramWarning();
   } catch {
     el.systemPills.innerHTML = `<span class="pill pill-warn">Backend Offline</span>`;
+  }
+}
+
+async function fetchCatalog() {
+  try {
+    const res = await fetch("/api/presets");
+    const data = await res.json();
+    state.models = data.models || [];
+    renderModelSelector();
+  } catch (err) {
+    console.error("Failed to load model catalog", err);
+    el.modelCountHint.textContent = "Could not load models";
+  }
+}
+
+function renderModelSelector() {
+  const modelsForPreset = state.models.filter((m) => m.preset_key === state.selectedPreset);
+  if (!modelsForPreset.length) {
+    el.modelList.innerHTML = `<div class="empty-state">No models configured for this mode.</div>`;
+    el.modelCountHint.textContent = "0 models";
+    return;
+  }
+
+  const stillValid = modelsForPreset.some((m) => m.filename === state.selectedModel);
+  if (!stillValid) {
+    const rec = modelsForPreset.find((m) => m.recommended) || modelsForPreset[0];
+    state.selectedModel = rec.filename;
+  }
+
+  el.modelCountHint.textContent = `${modelsForPreset.length} model${modelsForPreset.length > 1 ? "s" : ""} available`;
+
+  el.modelList.innerHTML = modelsForPreset
+    .map((m) => {
+      const selected = m.filename === state.selectedModel;
+      const cacheBadge = m.cached
+        ? `<span class="m-badge m-badge-cached">Cached Offline</span>`
+        : `<span class="m-badge">~${m.size_mb} MB</span>`;
+      const recBadge = m.recommended ? `<span class="m-badge m-badge-rec">Recommended</span>` : "";
+      const vramClass = m.vram_badge === "High VRAM" ? "m-badge-warn" : "";
+      return `
+        <label class="model-card ${selected ? "selected" : ""}" data-model-filename="${escapeHtml(m.filename)}">
+          <input type="radio" name="model_name" value="${escapeHtml(m.filename)}" ${selected ? "checked" : ""} />
+          <div class="model-card-top">
+            <span class="model-name">${escapeHtml(m.label)}</span>
+            <div class="model-badges">
+              ${recBadge}
+              <span class="m-badge">${escapeHtml(m.architecture)}</span>
+              <span class="m-badge">${escapeHtml(m.speed_badge)}</span>
+              <span class="m-badge ${vramClass}">${escapeHtml(m.vram_badge)}</span>
+              ${cacheBadge}
+            </div>
+          </div>
+          <div class="model-desc">${escapeHtml(m.description)}</div>
+        </label>
+      `;
+    })
+    .join("");
+
+  el.modelList.querySelectorAll(".model-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      state.selectedModel = card.dataset.modelFilename;
+      renderModelSelector();
+      updateModelVramWarning();
+    });
+  });
+
+  updateModelVramWarning();
+}
+
+function updateModelVramWarning() {
+  const chosen = state.models.find((m) => m.filename === state.selectedModel);
+  const lowVram = Boolean(state.hardware?.gpu?.low_vram_mode);
+  if (chosen && chosen.vram_badge === "High VRAM" && lowVram) {
+    el.modelVramWarning.textContent =
+      `Note: ${chosen.label} is a heavy ~${chosen.size_mb} MB transformer model. ` +
+      `On your ${state.hardware.gpu.vram_mb} MB GPU, Auto mode will automatically fall back to CPU if VRAM runs out.`;
+    el.modelVramWarning.classList.remove("hidden");
+  } else {
+    el.modelVramWarning.classList.add("hidden");
   }
 }
 
@@ -119,14 +229,9 @@ function showStatusBanner(message, type = "info") {
   el.activeStatus.className = `status-banner ${type}`;
 }
 
-function hideStatusBanner() {
-  el.activeStatus.className = "status-banner hidden";
-}
-
 function setupUploadEvents() {
   el.audioInput.addEventListener("change", (e) => {
-    const file = e.target.files?.[0] || null;
-    setSelectedFile(file);
+    setSelectedFile(e.target.files?.[0] || null);
   });
 
   ["dragenter", "dragover"].forEach((evt) => {
@@ -148,10 +253,17 @@ function setupUploadEvents() {
     if (file) setSelectedFile(file);
   });
 
-  el.presetGrid.querySelectorAll(".preset-option").forEach((label) => {
-    label.addEventListener("click", () => {
-      el.presetGrid.querySelectorAll(".preset-option").forEach((n) => n.classList.remove("selected"));
-      label.classList.add("selected");
+  el.presetTabs.querySelectorAll(".preset-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      el.presetTabs.querySelectorAll(".preset-tab").forEach((n) => n.classList.remove("selected"));
+      tab.classList.add("selected");
+      const radio = tab.querySelector("input");
+      if (radio) {
+        radio.checked = true;
+        state.selectedPreset = radio.value;
+        state.selectedModel = "";
+        renderModelSelector();
+      }
     });
   });
 
@@ -159,10 +271,10 @@ function setupUploadEvents() {
     e.preventDefault();
     if (!state.selectedFile) return;
 
-    const preset = el.form.querySelector('input[name="preset"]:checked')?.value || "2stem";
     const formData = new FormData();
     formData.append("file", state.selectedFile);
-    formData.append("preset", preset);
+    formData.append("preset", state.selectedPreset);
+    formData.append("model_name", state.selectedModel);
     formData.append("output_format", el.outputFormat.value);
     formData.append("device", el.deviceSelect.value);
 
@@ -204,6 +316,7 @@ function startPolling(jobId) {
           `Finished separating "${job.original_filename}" in ${job.elapsed_seconds ?? "?"}s (${job.device_used || "local"}).`,
           "success"
         );
+        fetchCatalog();
         loadJobIntoMixer(job);
       } else if (job.status === "failed") {
         clearInterval(state.pollTimer);
@@ -234,9 +347,7 @@ function formatCoverageText(job) {
     const clampedCov = Math.min(dur, Math.max(0, cov));
     return `${formatTime(clampedCov)} / ${formatTime(dur)} (${Math.round(clampedCov)}s / ${Math.round(dur)}s covered)`;
   }
-  if (cov > 0) {
-    return `${Math.round(cov)}s covered`;
-  }
+  if (cov > 0) return `${Math.round(cov)}s covered`;
   return "";
 }
 
@@ -294,6 +405,10 @@ function renderJobsList() {
           ? "badge-failed"
           : "badge-running";
       const subParts = [job.preset_label || job.preset];
+      if (job.model_name) {
+        const modelInfo = state.models.find((m) => m.filename === job.model_name);
+        subParts.push(modelInfo ? modelInfo.label : job.model_name);
+      }
       if (job.output_format) subParts.push(job.output_format.toUpperCase());
       if (job.status === "running") {
         const pct = Math.max(0, Math.min(100, Number(job.progress_percent || 0)));
@@ -305,6 +420,7 @@ function renderJobsList() {
       } else if (job.elapsed_seconds) {
         subParts.push(`${job.elapsed_seconds}s`);
       }
+
       const actionBadge =
         job.status === "failed"
           ? `<button type="button" class="btn-secondary btn-sm retry-btn" data-retry-id="${escapeHtml(job.job_id)}">Retry</button>`
@@ -369,7 +485,7 @@ function stopPlayback(resetOffset = true) {
       src.stop();
       src.disconnect();
     } catch {
-      // Ignore already stopped sources
+      // Ignore stopped sources
     }
   }
   m.sources = [];
@@ -380,6 +496,7 @@ function stopPlayback(resetOffset = true) {
     el.currentTime.textContent = "0:00";
   }
   el.playPauseBtn.textContent = "▶ Play";
+  redrawAllWaveforms();
 }
 
 function applyStemGains() {
@@ -390,6 +507,60 @@ function applyStemGains() {
     const audible = anySolo ? stem.soloed && !stem.muted : !stem.muted;
     stem.gainNode.gain.value = audible ? stem.volume : 0;
   }
+}
+
+function computePeaks(buffer, bars = 80) {
+  const data = buffer.getChannelData(0);
+  const step = Math.max(1, Math.floor(data.length / bars));
+  const peaks = new Array(bars).fill(0);
+  for (let b = 0; b < bars; b++) {
+    let max = 0;
+    const start = b * step;
+    const end = Math.min(data.length, start + step);
+    const stride = Math.max(1, Math.floor((end - start) / 40));
+    for (let i = start; i < end; i += stride) {
+      const v = Math.abs(data[i]);
+      if (v > max) max = v;
+    }
+    peaks[b] = max;
+  }
+  return peaks;
+}
+
+function drawWaveform(canvas, stem, progressFrac) {
+  if (!canvas || !stem.peaks) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  const baseColor = isDark ? "rgba(148, 163, 184, 0.3)" : "rgba(100, 116, 139, 0.25)";
+  const activeColor = STEM_COLORS[stem.label] || "#0284c7";
+  const bars = stem.peaks.length;
+  const barW = w / bars;
+
+  for (let i = 0; i < bars; i++) {
+    const amp = Math.max(0.08, Math.min(1, stem.peaks[i] * 1.15));
+    const barH = amp * (h - 6);
+    const x = i * barW;
+    const y = (h - barH) / 2;
+    ctx.fillStyle = i / bars <= progressFrac ? activeColor : baseColor;
+    ctx.fillRect(x + 0.5, y, Math.max(1, barW - 1.5), barH);
+  }
+}
+
+function redrawAllWaveforms() {
+  const m = state.mixer;
+  if (!m.stems.length) return;
+  const currentPos = m.isPlaying
+    ? Math.min(m.audioCtx.currentTime - m.startTime, m.duration)
+    : m.pauseOffset;
+  const frac = m.duration > 0 ? currentPos / m.duration : 0;
+  el.stemsContainer.querySelectorAll(".stem-wave").forEach((canvas) => {
+    const idx = Number(canvas.dataset.stemIdx);
+    drawWaveform(canvas, m.stems[idx], frac);
+  });
 }
 
 async function loadJobIntoMixer(job) {
@@ -403,9 +574,10 @@ async function loadJobIntoMixer(job) {
   el.mixerEmpty.classList.add("hidden");
   el.mixerContent.classList.remove("hidden");
   el.mixerTitle.textContent = job.original_filename;
+  const modelInfo = state.models.find((item) => item.filename === job.model_name);
   const metaParts = [
     job.preset_label || job.preset,
-    job.model_name || "",
+    modelInfo ? modelInfo.label : job.model_name,
     job.device_used ? `Device: ${job.device_used}` : "",
     job.elapsed_seconds ? `${job.elapsed_seconds}s` : "",
   ].filter(Boolean);
@@ -436,6 +608,7 @@ async function loadJobIntoMixer(job) {
         return {
           ...stem,
           buffer: decoded,
+          peaks: computePeaks(decoded, 76),
           gainNode,
           volume: 1.0,
           muted: false,
@@ -444,7 +617,6 @@ async function loadJobIntoMixer(job) {
       })
     );
 
-    // Guard against user clicking another job while decoding
     if (state.mixer.job?.job_id !== job.job_id) return;
 
     m.stems = loadedStems;
@@ -469,7 +641,7 @@ function renderStemRows() {
   const m = state.mixer;
   el.stemsContainer.innerHTML = m.stems
     .map((stem, idx) => {
-      const color = STEM_COLORS[stem.label] || "#38bdf8";
+      const color = STEM_COLORS[stem.label] || "#0284c7";
       return `
         <div class="stem-row" data-stem-idx="${idx}">
           <div class="stem-label-wrap">
@@ -484,6 +656,8 @@ function renderStemRows() {
             <button type="button" class="toggle-btn ${stem.muted ? "mute-active" : ""}" data-action="mute" title="Mute">M</button>
             <button type="button" class="toggle-btn ${stem.soloed ? "solo-active" : ""}" data-action="solo" title="Solo">S</button>
           </div>
+
+          <canvas class="stem-wave" data-stem-idx="${idx}" width="320" height="36" title="Click waveform to seek"></canvas>
 
           <div class="volume-wrap">
             <input
@@ -521,6 +695,22 @@ function renderStemRows() {
       applyStemGains();
     });
 
+    const canvas = row.querySelector(".stem-wave");
+    canvas.addEventListener("click", async (e) => {
+      if (!m.duration) return;
+      const rect = canvas.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const target = frac * m.duration;
+      el.seekSlider.value = String(target);
+      el.currentTime.textContent = formatTime(target);
+      if (m.isPlaying) {
+        await startPlaybackFrom(target);
+      } else {
+        m.pauseOffset = target;
+        redrawAllWaveforms();
+      }
+    });
+
     const slider = row.querySelector(".volume-slider");
     const pct = row.querySelector(".volume-pct");
     slider.addEventListener("input", (e) => {
@@ -529,6 +719,8 @@ function renderStemRows() {
       applyStemGains();
     });
   });
+
+  redrawAllWaveforms();
 }
 
 async function startPlaybackFrom(offsetSec) {
@@ -566,6 +758,7 @@ async function startPlaybackFrom(offsetSec) {
     const elapsed = Math.min(m.audioCtx.currentTime - m.startTime, m.duration);
     el.seekSlider.value = String(elapsed);
     el.currentTime.textContent = formatTime(elapsed);
+    redrawAllWaveforms();
     m.rafId = requestAnimationFrame(tick);
   };
   m.rafId = requestAnimationFrame(tick);
@@ -595,6 +788,7 @@ function setupMixerEvents() {
       await startPlaybackFrom(target);
     } else {
       state.mixer.pauseOffset = target;
+      redrawAllWaveforms();
     }
   });
 
@@ -636,9 +830,10 @@ function setupMixerEvents() {
 }
 
 async function init() {
+  initTheme();
   setupUploadEvents();
   setupMixerEvents();
-  await Promise.all([fetchHealth(), fetchJobs()]);
+  await Promise.all([fetchHealth(), fetchCatalog(), fetchJobs()]);
   const active = state.jobs.find((j) => j.status === "running" || j.status === "queued");
   if (active) {
     startPolling(active.job_id);

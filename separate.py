@@ -6,7 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from app.config import DEVICE_MODES, OUTPUTS_DIR, OUTPUT_FORMATS, PRESETS
+from app.config import DEVICE_MODES, MODELS, OUTPUTS_DIR, OUTPUT_FORMATS, PRESETS
+from app.ffmpeg_utils import probe_audio_duration
 from app.separator_service import detect_hardware, separate_audio_file
 
 
@@ -14,12 +15,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Separate vocals and instruments locally from an audio file."
     )
-    parser.add_argument("input_file", type=Path, help="Path to input audio file (mp3, wav, flac, etc.)")
+    parser.add_argument(
+        "input_file",
+        nargs="?",
+        type=Path,
+        help="Path to input audio file (mp3, wav, flac, etc.)",
+    )
     parser.add_argument(
         "--mode",
         choices=list(PRESETS.keys()),
         default="2stem",
         help="2stem (Vocals+Instrumental), 4stem (Vocals, Drums, Bass, Other), or 6stem (+Guitar, Piano)",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Optional model filename from --list-models (defaults to preset recommended model)",
+    )
+    parser.add_argument(
+        "--list-models",
+        action="store_true",
+        help="List all curated models with speed/VRAM hints and exit",
     )
     parser.add_argument(
         "--format",
@@ -45,6 +61,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+
+    if args.list_models:
+        print("Curated Separation Models:")
+        for m in MODELS.values():
+            rec = " [recommended]" if m.recommended else ""
+            print(
+                f"  - {m.filename} ({m.preset_key}, {m.architecture}, {m.speed_badge}, {m.vram_badge}, ~{m.size_mb} MB){rec}"
+            )
+            print(f"      {m.description}")
+        return 0
+
+    if args.input_file is None:
+        print("Error: input_file is required unless --list-models is passed.", file=sys.stderr)
+        return 2
+
     input_path: Path = args.input_file.resolve()
     if not input_path.is_file():
         print(f"Error: Input file not found: {input_path}", file=sys.stderr)
@@ -62,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
         total = max(0, int(sec))
         return f"{total // 60}:{total % 60:02d}"
 
+    total_duration = probe_audio_duration(input_path)
+
     def print_progress(msg: str, pct: int | None, covered: float | None) -> None:
         if pct is not None and covered is not None and total_duration:
             print(
@@ -73,14 +106,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"[status] {msg}")
 
-    from app.ffmpeg_utils import probe_audio_duration
-
-    total_duration = probe_audio_duration(input_path)
     out_dir = (args.out_dir or (OUTPUTS_DIR / f"cli_{input_path.stem}")).resolve()
     stems, device_used = separate_audio_file(
         source_path=input_path,
         output_dir=out_dir,
         preset_key=args.mode,
+        model_name=args.model,
         output_format=args.output_format,
         device_mode=args.device,
         duration_seconds=total_duration,

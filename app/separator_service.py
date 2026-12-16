@@ -6,6 +6,7 @@ import contextlib
 import gc
 import hashlib
 import importlib.resources
+import inspect
 import json
 import os
 import re
@@ -15,10 +16,13 @@ from typing import Callable, Iterator
 
 from app.config import (
     LOW_VRAM_THRESHOLD_MB,
+    MODELS,
     MODELS_DIR,
     MODEL_MIRRORS,
+    ModelOption,
     PRESETS,
     SeparationPreset,
+    resolve_model_choice,
 )
 from app.ffmpeg_utils import ensure_ffmpeg_on_path, probe_audio_duration
 from app.jobs import JobRecord, ProgressCallback, StemInfo
@@ -163,8 +167,13 @@ def _sha256_matches(path: Path, expected_sha256: str | None) -> bool:
     return digest.hexdigest().lower() == expected_sha256.lower()
 
 
+def is_model_cached(model_option: ModelOption) -> bool:
+    """Return True if all required model files already exist locally on disk."""
+    return all((MODELS_DIR / filename).is_file() for filename in model_option.required_files)
+
+
 def ensure_preset_models_downloaded(
-    preset: SeparationPreset,
+    model_or_preset: ModelOption | SeparationPreset,
     progress_callback: ProgressCallback | None = None,
 ) -> None:
     """Download missing preset models from fast HuggingFace mirrors with SHA-256 checks."""
@@ -176,7 +185,7 @@ def ensure_preset_models_downloaded(
 
     checksums = _load_expected_checksums()
 
-    for filename in preset.required_files:
+    for filename in model_or_preset.required_files:
         target = MODELS_DIR / filename
         expected = checksums.get(filename)
         if target.is_file() and _sha256_matches(target, expected):
@@ -233,7 +242,7 @@ def ensure_preset_models_downloaded(
 
 def _build_separator(
     *,
-    preset: SeparationPreset,
+    model_option: ModelOption,
     output_dir: Path,
     output_format: str,
     use_gpu: bool,
@@ -242,7 +251,7 @@ def _build_separator(
 ):
     from audio_separator.separator import Separator
 
-    ensure_preset_models_downloaded(preset, progress_callback=progress_callback)
+    ensure_preset_models_downloaded(model_option, progress_callback=progress_callback)
 
     if use_gpu and low_vram:
         os.environ["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
@@ -270,6 +279,13 @@ def _build_separator(
         "overlap": 0.25,
         "segments_enabled": True,
     }
+    mdxc_params = {
+        "segment_size": 256,
+        "override_model_segment_size": False,
+        "batch_size": 1 if (use_gpu and low_vram) else None,
+        "overlap": 2 if (use_gpu and low_vram) else None,
+        "pitch_shift": 0,
+    }
 
     separator = Separator(
         model_file_dir=str(MODELS_DIR),
@@ -280,13 +296,14 @@ def _build_separator(
         chunk_duration=180 if (use_gpu and low_vram) else None,
         mdx_params=mdx_params,
         demucs_params=demucs_params,
+        mdxc_params=mdxc_params,
     )
 
     if not use_gpu:
         separator.torch_device = separator.torch_device_cpu
         separator.onnx_execution_provider = ["CPUExecutionProvider"]
 
-    separator.load_model(model_filename=preset.model_name)
+    separator.load_model(model_filename=model_option.filename)
     return separator
 
 
@@ -410,6 +427,7 @@ def _track_inference_progress(
 
     for mod_name in (
         "audio_separator.separator.architectures.mdx_separator",
+        "audio_separator.separator.architectures.mdxc_separator",
         "audio_separator.separator.uvr_lib_v5.demucs.apply",
         "audio_separator.separator.uvr_lib_v5.demucs.utils",
     ):
@@ -442,7 +460,11 @@ def _track_inference_progress(
         pass
 
     model_instance = getattr(separator, "model_instance", None)
-    if model_instance is not None and hasattr(model_instance, "demix"):
+    if (
+        model_instance is not None
+        and hasattr(model_instance, "demix")
+        and "is_match_mix" in inspect.signature(model_instance.demix).parameters
+    ):
         orig_demix = model_instance.demix
 
         def tracked_demix(mix, is_match_mix=False):
@@ -479,6 +501,7 @@ def _track_inference_progress(
 def _run_separation_pass(
     *,
     preset: SeparationPreset,
+    model_option: ModelOption,
     source_path: Path,
     output_dir: Path,
     output_format: str,
@@ -488,9 +511,9 @@ def _run_separation_pass(
     total_seconds: float | None,
     notify: ProgressCallback,
 ) -> list[str]:
-    notify(f"Preparing {preset.model_name} on {device_tag}", 0, 0.0)
+    notify(f"Preparing {model_option.label} on {device_tag}", 0, 0.0)
     separator = _build_separator(
-        preset=preset,
+        model_option=model_option,
         output_dir=output_dir,
         output_format=output_format,
         use_gpu=use_gpu,
@@ -500,10 +523,10 @@ def _run_separation_pass(
     tracker = UnifiedAudioProgress(
         total_seconds=total_seconds,
         device_tag=device_tag,
-        preset_label=preset.label,
+        preset_label=f"{preset.label} · {model_option.label}",
         notify=notify,
     )
-    notify(f"Separating stems on {device_tag} ({preset.label})", 0, 0.0)
+    notify(f"Separating stems on {device_tag} ({model_option.label})", 0, 0.0)
     with _track_inference_progress(separator, tracker):
         return separator.separate(str(source_path))
 
@@ -513,6 +536,7 @@ def separate_audio_file(
     source_path: Path,
     output_dir: Path,
     preset_key: str,
+    model_name: str | None = None,
     output_format: str = "wav",
     device_mode: str = "auto",
     job_id: str | None = None,
@@ -521,9 +545,7 @@ def separate_audio_file(
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[list[StemInfo], str]:
     """Run local stem separation and return ordered StemInfo entries + device label."""
-    if preset_key not in PRESETS:
-        raise ValueError(f"Unknown preset '{preset_key}'. Expected one of: {', '.join(PRESETS)}")
-
+    model_option = resolve_model_choice(preset_key, model_name)
     preset = PRESETS[preset_key]
     hw = detect_hardware()
     if not hw["ffmpeg"]["available"]:
@@ -554,6 +576,7 @@ def separate_audio_file(
         try:
             raw_outputs = _run_separation_pass(
                 preset=preset,
+                model_option=model_option,
                 source_path=source_path,
                 output_dir=output_dir,
                 output_format=output_format,
@@ -573,6 +596,7 @@ def separate_audio_file(
             notify("GPU memory/runtime limit hit; retrying cleanly on CPU", 0, 0.0)
             raw_outputs = _run_separation_pass(
                 preset=preset,
+                model_option=model_option,
                 source_path=source_path,
                 output_dir=output_dir,
                 output_format=output_format,
@@ -588,6 +612,7 @@ def separate_audio_file(
     else:
         raw_outputs = _run_separation_pass(
             preset=preset,
+            model_option=model_option,
             source_path=source_path,
             output_dir=output_dir,
             output_format=output_format,
@@ -639,6 +664,7 @@ def run_job(
         source_path=source_path,
         output_dir=output_dir,
         preset_key=job.preset,
+        model_name=job.model_name or None,
         output_format=job.output_format,
         device_mode=job.device_requested,
         job_id=job.job_id,

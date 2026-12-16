@@ -9,15 +9,17 @@ Separate songs into isolated **Vocals + Instrumental** or **multi-instrument ste
 ## Features
 
 - **100% Local & Private:** Audio files stay on your machine. Once model weights are cached in `models/`, separation runs completely offline.
-- **3 Separation Presets:**
-  - `2stem`: **Vocals + Instrumental** (`UVR-MDX-NET-Inst_HQ_3.onnx`)
-  - `4stem`: **Vocals, Drums, Bass, Other** (`htdemucs.yaml`)
-  - `6stem`: **Vocals, Drums, Bass, Guitar, Piano, Other** (`htdemucs_6s.yaml`)
-- **Synced Studio Stem Mixer (Web UI):**
+- **3 Separation Presets & Curated Model Selector:**
+  - `2stem` (**Vocals + Instrumental**): `UVR-MDX-NET-Inst_HQ_3.onnx` (default), `UVR-MDX-NET-Inst_HQ_4.onnx`, `UVR_MDXNET_KARA_2.onnx`, `Mel-Band RoFormer`, `BS-RoFormer`
+  - `4stem` (**Vocals, Drums, Bass, Other**): `htdemucs.yaml` (default), `htdemucs_ft.yaml` (4x bag)
+  - `6stem` (**Vocals, Drums, Bass, Guitar, Piano, Other**): `htdemucs_6s.yaml`
+- **Browser Studio Mixer (Light Mode Default + Dark Toggle):**
+  - Clean Light Mode UI with Light/Dark theme switcher
+  - Interactive per-stem waveform previews with click-to-seek and live playhead sweep
   - Drag-and-drop upload (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.aac`, `.opus`, `.wma`)
   - Sample-accurate Web Audio API multi-stem playback (`Play`, `Pause`, `Stop`, `Seek`)
   - Per-stem **Volume slider**, **Mute (`M`)**, **Solo (`S`)**, quick mix presets (*Vocals Only*, *Instrumental / Karaoke*)
-  - Persistent job history (`outputs/<job_id>/job.json`), **Retry** on interrupted/failed jobs, individual stem downloads, and **Download All (.zip)**
+  - Unified monotonic progress bar with seconds covered (`m:ss / m:ss`), persistent job history, **Retry**, individual downloads, and **Download All (.zip)**
 - **Low-VRAM Friendly (2 GB+ GPUs):**
   - Automatically tunes chunk/segment sizes, enables mixed precision (`autocast`), disables PyTorch CUDA caching when VRAM ≤ 3 GB, and falls back to CPU if GPU memory limits are hit
   - Automatically accelerates MDX-Net models on PyTorch CUDA when ONNX Runtime CUDA DLLs are unavailable
@@ -82,20 +84,20 @@ pip install audio-separator audioread fastapi "uvicorn[standard]" python-multipa
 
 ## Usage
 
-### Run the Web UI + Backend
+### Run the Web UI + Backend (Auto-Opens Browser)
 
 **Windows PowerShell:**
 ```powershell
 .\run.ps1
 ```
 
-**Or manually (Windows / macOS / Linux):**
+**Or cross-platform via Python launcher:**
 ```bash
-# Windows: .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+# Windows: .\.venv\Scripts\python.exe launch.py
+python launch.py
 ```
 
-Open **http://127.0.0.1:8000** in your browser.
+The browser opens automatically at **http://127.0.0.1:8000** once the backend is ready (pass `--no-browser` / `-NoBrowser` to skip opening a tab).
 
 > **First run note:** The first time you use each preset (`2stem`, `4stem`, or `6stem`), the app downloads and caches its model weights into `models/` (~64 MB – ~85 MB). Subsequent runs are 100% offline.
 

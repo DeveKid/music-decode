@@ -19,19 +19,25 @@
         </div>
         <div>
           <h1>Music Decode</h1>
-          <p class="subtitle">100% Local AI Vocal &amp; Instrument Separation</p>
+          <p class="subtitle">Local Browser Studio for Vocal &amp; Instrument Separation</p>
         </div>
       </div>
 
-      <div class="system-pills" id="system-pills">
-        <span class="pill pill-muted">Checking local hardware…</span>
+      <div class="topbar-right">
+        <div class="system-pills" id="system-pills">
+          <span class="pill pill-muted">Checking local hardware…</span>
+        </div>
+        <button type="button" class="theme-toggle" id="theme-toggle" title="Switch Light / Dark theme">
+          <span id="theme-icon">☾</span>
+          <span id="theme-label">Dark</span>
+        </button>
       </div>
     </header>
 
     <main class="workspace-grid">
       <section class="left-column">
         <div class="card upload-card">
-          <h2>1. Upload Track</h2>
+          <h2>1. Upload Audio</h2>
           <form id="separate-form">
             <label class="dropzone" id="dropzone" for="audio-input">
               <input
@@ -48,24 +54,32 @@
               <div class="dropzone-hint">MP3, WAV, FLAC, M4A, OGG, OPUS</div>
             </label>
 
-            <div class="section-label">2. Separation Mode</div>
-            <div class="preset-grid" id="preset-grid">
-              <label class="preset-option selected">
+            <div class="section-label">2. Separation Stems</div>
+            <div class="preset-tabs" id="preset-tabs">
+              <label class="preset-tab selected">
                 <input type="radio" name="preset" value="2stem" checked />
-                <span class="preset-title">2 Stems (Vocals + Instrumental)</span>
-                <span class="preset-desc">Fastest &amp; lightest — MDX-Net ONNX</span>
+                <span class="preset-tab-title">2 Stems</span>
+                <span class="preset-tab-sub">Vocals + Inst</span>
               </label>
-              <label class="preset-option">
+              <label class="preset-tab">
                 <input type="radio" name="preset" value="4stem" />
-                <span class="preset-title">4 Stems (Vocals, Drums, Bass, Other)</span>
-                <span class="preset-desc">Multi-instrument split — HTDemucs</span>
+                <span class="preset-tab-title">4 Stems</span>
+                <span class="preset-tab-sub">Drums, Bass, Other</span>
               </label>
-              <label class="preset-option">
+              <label class="preset-tab">
                 <input type="radio" name="preset" value="6stem" />
-                <span class="preset-title">6 Stems (+ Guitar &amp; Piano)</span>
-                <span class="preset-desc">Full band split — HTDemucs 6s</span>
+                <span class="preset-tab-title">6 Stems</span>
+                <span class="preset-tab-sub">+ Guitar &amp; Piano</span>
               </label>
             </div>
+
+            <div class="section-label-row">
+              <span class="section-label">3. Choose AI Model</span>
+              <span class="section-hint" id="model-count-hint">Loading models…</span>
+            </div>
+            <div class="model-list" id="model-list"></div>
+
+            <div class="model-warning hidden" id="model-vram-warning"></div>
 
             <div class="controls-row">
               <label class="field">
@@ -81,7 +95,7 @@
                 <span>Compute Device</span>
                 <select name="device" id="device-select">
                   <option value="auto" selected>Auto (Smart GPU / CPU)</option>
-                  <option value="gpu">GPU (CUDA / ONNX)</option>
+                  <option value="gpu">GPU (CUDA)</option>
                   <option value="cpu">CPU Only (Safe fallback)</option>
                 </select>
               </label>
@@ -110,10 +124,10 @@
         <div class="card mixer-card" id="mixer-card">
           <div class="mixer-empty" id="mixer-empty">
             <div class="mixer-empty-icon">🎛️</div>
-            <h3>Studio Stem Mixer</h3>
+            <h3>Browser Stem Studio</h3>
             <p>
-              Separate a song or choose a completed job from the left to play, mute, solo,
-              mix, and download individual instrument and vocal stems in tight sync.
+              Upload a track and pick your separation model on the left, or select a completed
+              separation to inspect waveforms, solo vocals, mute instruments, and export stems.
             </p>
           </div>
 

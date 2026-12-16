@@ -1,3 +1,8 @@
+param(
+    [switch]$NoBrowser,
+    [int]$Port = 8000
+)
+
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -8,5 +13,9 @@ if (-not (Test-Path $Python)) {
     Write-Error "Virtual environment not found at $Python. Create it with: python -m venv .venv"
 }
 
-Write-Host "Starting Music Decode local server at http://127.0.0.1:8000 ..." -ForegroundColor Cyan
-& $Python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+Write-Host "Starting Music Decode local studio at http://127.0.0.1:$Port ..." -ForegroundColor Cyan
+$argsList = @("launch.py", "--port", "$Port")
+if ($NoBrowser) {
+    $argsList += "--no-browser"
+}
+& $Python @argsList

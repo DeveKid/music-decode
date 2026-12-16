@@ -15,15 +15,17 @@ from fastapi.staticfiles import StaticFiles
 from app.config import (
     ALLOWED_INPUT_EXTENSIONS,
     DEVICE_MODES,
+    MODELS,
     OUTPUTS_DIR,
     OUTPUT_FORMATS,
     PRESETS,
     STATIC_DIR,
     UPLOADS_DIR,
+    resolve_model_choice,
 )
 from app.ffmpeg_utils import ensure_ffmpeg_on_path, probe_audio_duration
 from app.jobs import JobManager, sanitize_filename
-from app.separator_service import detect_hardware, run_job
+from app.separator_service import detect_hardware, is_model_cached, run_job
 
 
 def create_app(manager: JobManager | None = None) -> FastAPI:
@@ -77,6 +79,21 @@ def create_app(manager: JobManager | None = None) -> FastAPI:
                 }
                 for p in PRESETS.values()
             ],
+            "models": [
+                {
+                    "filename": m.filename,
+                    "label": m.label,
+                    "preset_key": m.preset_key,
+                    "architecture": m.architecture,
+                    "description": m.description,
+                    "speed_badge": m.speed_badge,
+                    "vram_badge": m.vram_badge,
+                    "size_mb": m.size_mb,
+                    "recommended": m.recommended,
+                    "cached": is_model_cached(m),
+                }
+                for m in MODELS.values()
+            ],
             "output_formats": list(OUTPUT_FORMATS),
             "device_modes": list(DEVICE_MODES),
         }
@@ -90,6 +107,7 @@ def create_app(manager: JobManager | None = None) -> FastAPI:
     def create_separation_job(
         file: UploadFile = File(...),
         preset: str = Form("2stem"),
+        model_name: str = Form(""),
         output_format: str = Form("wav"),
         device: str = Form("auto"),
     ):
@@ -99,6 +117,10 @@ def create_app(manager: JobManager | None = None) -> FastAPI:
 
         if preset_key not in PRESETS:
             raise HTTPException(status_code=400, detail=f"Unsupported preset: {preset}")
+        try:
+            model_opt = resolve_model_choice(preset_key, model_name or None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if fmt not in OUTPUT_FORMATS:
             raise HTTPException(status_code=400, detail=f"Unsupported output format: {output_format}")
         if device_mode not in DEVICE_MODES:
@@ -139,7 +161,7 @@ def create_app(manager: JobManager | None = None) -> FastAPI:
             original_filename=original_name,
             preset=preset_cfg.key,
             preset_label=preset_cfg.label,
-            model_name=preset_cfg.model_name,
+            model_name=model_opt.filename,
             output_format=fmt,
             device_requested=device_mode,
             duration_seconds=duration,
