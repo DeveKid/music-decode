@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import queue
 import re
@@ -90,8 +91,12 @@ class JobRecord:
         )
 
 
+class JobCancelledError(Exception):
+    """Raised cooperatively when a user cancels an active separation job."""
+
+
 ProgressCallback = Callable[[str, int | None, float | None], None]
-RunnerFn = Callable[[JobRecord, Path, Path, ProgressCallback], tuple[list[StemInfo], str]]
+RunnerFn = Callable[..., tuple[list[StemInfo], str]]
 
 
 class JobManager:
@@ -104,6 +109,7 @@ class JobManager:
         self._lock = threading.Lock()
         self._queue: queue.Queue[tuple[str, Path]] = queue.Queue()
         self._jobs: dict[str, JobRecord] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
 
         self._uploads_dir.mkdir(parents=True, exist_ok=True)
         self._outputs_dir.mkdir(parents=True, exist_ok=True)
@@ -165,6 +171,7 @@ class JobManager:
         )
         with self._lock:
             self._jobs[job_id] = job
+            self._cancel_events[job_id] = threading.Event()
             self._save_job(job)
         self._queue.put((job_id, source_path))
         return job
@@ -187,10 +194,29 @@ class JobManager:
             if job.status in ("queued", "running"):
                 raise RuntimeError("Cannot delete a job while it is queued or running.")
             self._jobs.pop(job_id, None)
+            self._cancel_events.pop(job_id, None)
 
         shutil.rmtree(self._outputs_dir / job_id, ignore_errors=True)
         shutil.rmtree(self._uploads_dir / job_id, ignore_errors=True)
         return True
+
+    def cancel_job(self, job_id: str) -> JobRecord | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.status not in ("queued", "running"):
+                raise RuntimeError(f"Job cannot be cancelled in '{job.status}' state.")
+            event = self._cancel_events.setdefault(job_id, threading.Event())
+            event.set()
+            if job.status == "queued":
+                job.status = "cancelled"
+                job.stage = "Cancelled"
+                job.error = None
+            else:
+                job.stage = "Cancelling…"
+            self._save_job(job)
+            return job
 
     def retry_job(self, job_id: str) -> JobRecord | None:
         upload_dir = self._uploads_dir / job_id
@@ -204,6 +230,7 @@ class JobManager:
             if not sources:
                 raise RuntimeError("Original uploaded audio file is no longer available.")
             source_path = sources[0]
+            self._cancel_events[job_id] = threading.Event()
             job.status = "queued"
             job.stage = "Queued for retry"
             job.error = None
@@ -253,7 +280,10 @@ class JobManager:
     ) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
+            event = self._cancel_events.get(job_id)
             if job:
+                if event and event.is_set():
+                    return
                 job.stage = stage
                 if progress_percent is not None:
                     job.progress_percent = max(0, min(100, int(progress_percent)))
@@ -261,14 +291,46 @@ class JobManager:
                     job.covered_seconds = round(max(0.0, float(covered_seconds)), 1)
                 self._save_job(job)
 
+    def _cleanup_partial_outputs(self, out_dir: Path) -> None:
+        for item in out_dir.iterdir():
+            if item.name in ("job.json", "job.tmp"):
+                continue
+            if item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+            else:
+                item.unlink(missing_ok=True)
+
+    def _invoke_runner(
+        self,
+        job: JobRecord,
+        source_path: Path,
+        out_dir: Path,
+        cancel_event: threading.Event,
+    ) -> tuple[list[StemInfo], str]:
+        cb = lambda msg, pct=None, cov=None: self._update_stage(
+            job.job_id, msg, pct, cov
+        )
+        params = inspect.signature(self._runner).parameters
+        if "cancel_event" in params:
+            return self._runner(job, source_path, out_dir, cb, cancel_event=cancel_event)
+        return self._runner(job, source_path, out_dir, cb)
+
     def _worker_loop(self) -> None:
         while True:
             job_id, source_path = self._queue.get()
             started = time.perf_counter()
+            cancel_event = self._cancel_events.get(job_id)
             try:
                 with self._lock:
                     job = self._jobs.get(job_id)
                     if not job:
+                        continue
+                    cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
+                    if job.status == "cancelled" or cancel_event.is_set():
+                        job.status = "cancelled"
+                        job.stage = "Cancelled"
+                        job.error = None
+                        self._save_job(job)
                         continue
                     job.status = "running"
                     job.started_at = datetime.now(timezone.utc).isoformat()
@@ -279,14 +341,12 @@ class JobManager:
 
                 out_dir = self._outputs_dir / job_id
                 out_dir.mkdir(parents=True, exist_ok=True)
-                stems, device_used = self._runner(
-                    job,
-                    source_path,
-                    out_dir,
-                    lambda msg, pct=None, cov=None: self._update_stage(
-                        job_id, msg, pct, cov
-                    ),
+                stems, device_used = self._invoke_runner(
+                    job, source_path, out_dir, cancel_event
                 )
+
+                if cancel_event.is_set():
+                    raise JobCancelledError("Cancelled by user.")
 
                 elapsed = round(time.perf_counter() - started, 2)
                 with self._lock:
@@ -299,14 +359,35 @@ class JobManager:
                     job.device_used = device_used
                     job.elapsed_seconds = elapsed
                     self._save_job(job)
-            except Exception as exc:  # noqa: BLE001
+            except JobCancelledError:
                 elapsed = round(time.perf_counter() - started, 2)
+                self._cleanup_partial_outputs(self._outputs_dir / job_id)
                 with self._lock:
                     job = self._jobs.get(job_id)
                     if job:
-                        job.status = "failed"
-                        job.stage = "Failed"
-                        job.error = str(exc)
+                        job.status = "cancelled"
+                        job.stage = "Cancelled"
+                        job.error = None
+                        job.stems = []
+                        job.elapsed_seconds = elapsed
+                        self._save_job(job)
+            except Exception as exc:  # noqa: BLE001
+                elapsed = round(time.perf_counter() - started, 2)
+                was_cancelled = bool(cancel_event and cancel_event.is_set())
+                if was_cancelled:
+                    self._cleanup_partial_outputs(self._outputs_dir / job_id)
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if job:
+                        if was_cancelled:
+                            job.status = "cancelled"
+                            job.stage = "Cancelled"
+                            job.error = None
+                            job.stems = []
+                        else:
+                            job.status = "failed"
+                            job.stage = "Failed"
+                            job.error = str(exc)
                         job.elapsed_seconds = elapsed
                         self._save_job(job)
             finally:

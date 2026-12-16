@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import threading
+
 import pytest
 
 from app.config import resolve_model_choice
+from app.jobs import JobCancelledError
 from app.separator_service import (
     UnifiedAudioProgress,
     _is_gpu_memory_error,
@@ -141,3 +144,21 @@ def test_resolve_model_choice_defaults_and_validation() -> None:
 
     with pytest.raises(ValueError):
         resolve_model_choice("2stem", "nonexistent-model.onnx")
+
+
+def test_separate_audio_file_aborts_immediately_when_cancelled(tmp_path: Path, monkeypatch) -> None:
+    src = tmp_path / "song.wav"
+    src.write_bytes(b"RIFFdemo")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+
+    with pytest.raises(JobCancelledError):
+        separate_audio_file(
+            source_path=src,
+            output_dir=out_dir,
+            preset_key="2stem",
+            cancel_event=cancel_event,
+        )

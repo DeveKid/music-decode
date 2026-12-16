@@ -185,6 +185,16 @@ def create_app(manager: JobManager | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found.")
         return {"deleted": True, "job_id": job_id}
 
+    @application.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str):
+        try:
+            job = get_manager().cancel_job(job_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job.to_dict()
+
     @application.post("/api/jobs/{job_id}/retry")
     def retry_job(job_id: str):
         try:

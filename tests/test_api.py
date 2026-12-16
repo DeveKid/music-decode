@@ -109,6 +109,13 @@ def test_upload_validation_and_job_lifecycle(tmp_path: Path, monkeypatch) -> Non
         client.app.state.job_manager._queue.join()
         assert client.get(f"/api/jobs/{job_id}").json()["status"] == "completed"
 
+        cancel_completed = client.post(f"/api/jobs/{job_id}/cancel")
+        assert cancel_completed.status_code == 409
+
         del_res = client.delete(f"/api/jobs/{job_id}")
         assert del_res.status_code == 200
         assert client.get(f"/api/jobs/{job_id}").status_code == 404
+
+        index_res = client.get("/")
+        assert index_res.status_code == 200
+        assert "quick-mix-bar" not in index_res.text

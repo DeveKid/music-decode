@@ -18,8 +18,8 @@ Separate songs into isolated **Vocals + Instrumental** or **multi-instrument ste
   - Interactive per-stem waveform previews with click-to-seek and live playhead sweep
   - Drag-and-drop upload (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, `.aac`, `.opus`, `.wma`)
   - Sample-accurate Web Audio API multi-stem playback (`Play`, `Pause`, `Stop`, `Seek`)
-  - Per-stem **Volume slider**, **Mute (`M`)**, **Solo (`S`)**, quick mix presets (*Vocals Only*, *Instrumental / Karaoke*)
-  - Unified monotonic progress bar with seconds covered (`m:ss / m:ss`), persistent job history, **Retry**, individual downloads, and **Download All (.zip)**
+  - Per-stem **Volume slider**, **Mute (`M`)**, **Solo (`S`)**
+  - Unified monotonic progress bar with seconds covered (`m:ss / m:ss`), **Cancel** for active/queued jobs, persistent job history, **Retry**, individual downloads, and **Download All (.zip)**
 - **Low-VRAM Friendly (2 GB+ GPUs):**
   - Automatically tunes chunk/segment sizes, enables mixed precision (`autocast`), disables PyTorch CUDA caching when VRAM ≤ 3 GB, and falls back to CPU if GPU memory limits are hit
   - Automatically accelerates MDX-Net models on PyTorch CUDA when ONNX Runtime CUDA DLLs are unavailable
@@ -130,7 +130,8 @@ The browser opens automatically at **http://127.0.0.1:8000** once the backend is
 | `POST` | `/api/separate` | Multipart upload (`file`, `preset`, `model_name`, `output_format`, `device`) |
 | `GET` | `/api/jobs` | List persisted separation jobs |
 | `GET` | `/api/jobs/{job_id}` | Poll job status, stage progress, and stem URLs |
-| `POST` | `/api/jobs/{job_id}/retry` | Retry a failed or interrupted job |
+| `POST` | `/api/jobs/{job_id}/cancel` | Cancel a queued or running separation job |
+| `POST` | `/api/jobs/{job_id}/retry` | Retry a failed, cancelled, or completed job |
 | `GET` | `/api/jobs/{job_id}/stems/{filename}` | Stream or download (`?download=1`) an individual stem |
 | `GET` | `/api/jobs/{job_id}/download-all` | Download all stems for a job as a `.zip` archive |
 | `DELETE` | `/api/jobs/{job_id}` | Delete uploaded input and separated stem outputs |

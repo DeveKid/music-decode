@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Iterator
@@ -25,7 +26,7 @@ from app.config import (
     resolve_model_choice,
 )
 from app.ffmpeg_utils import ensure_ffmpeg_on_path, probe_audio_duration
-from app.jobs import JobRecord, ProgressCallback, StemInfo
+from app.jobs import JobCancelledError, JobRecord, ProgressCallback, StemInfo
 
 
 _STEM_ORDER = {
@@ -172,9 +173,15 @@ def is_model_cached(model_option: ModelOption) -> bool:
     return all((MODELS_DIR / filename).is_file() for filename in model_option.required_files)
 
 
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise JobCancelledError("Separation cancelled by user.")
+
+
 def ensure_preset_models_downloaded(
     model_or_preset: ModelOption | SeparationPreset,
     progress_callback: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """Download missing preset models from fast HuggingFace mirrors with SHA-256 checks."""
     import requests
@@ -186,6 +193,7 @@ def ensure_preset_models_downloaded(
     checksums = _load_expected_checksums()
 
     for filename in model_or_preset.required_files:
+        _check_cancelled(cancel_event)
         target = MODELS_DIR / filename
         expected = checksums.get(filename)
         if target.is_file() and _sha256_matches(target, expected):
@@ -195,6 +203,7 @@ def ensure_preset_models_downloaded(
 
         mirrors = MODEL_MIRRORS.get(filename, ())
         for url in mirrors:
+            _check_cancelled(cancel_event)
             partial = MODELS_DIR / f"{filename}.{os.getpid()}.partial"
             try:
                 with requests.get(url, stream=True, timeout=(15, 60)) as resp:
@@ -206,6 +215,7 @@ def ensure_preset_models_downloaded(
 
                     with partial.open("wb") as fp:
                         for chunk in resp.iter_content(chunk_size=1024 * 256):
+                            _check_cancelled(cancel_event)
                             if not chunk:
                                 continue
                             fp.write(chunk)
@@ -235,6 +245,9 @@ def ensure_preset_models_downloaded(
                     continue
                 os.replace(partial, target)
                 break
+            except JobCancelledError:
+                partial.unlink(missing_ok=True)
+                raise
             except Exception:  # noqa: BLE001
                 partial.unlink(missing_ok=True)
                 continue
@@ -248,10 +261,16 @@ def _build_separator(
     use_gpu: bool,
     low_vram: bool,
     progress_callback: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ):
     from audio_separator.separator import Separator
 
-    ensure_preset_models_downloaded(model_option, progress_callback=progress_callback)
+    ensure_preset_models_downloaded(
+        model_option,
+        progress_callback=progress_callback,
+        cancel_event=cancel_event,
+    )
+    _check_cancelled(cancel_event)
 
     if use_gpu and low_vram:
         os.environ["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
@@ -406,6 +425,7 @@ def _probe_duration_fallback(source_path: Path) -> float | None:
 def _track_inference_progress(
     separator,
     tracker: UnifiedAudioProgress,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[None]:
     """Track chunked and single-pass separation into unified seconds + percentage."""
     patched_modules: list[tuple[object, str, object]] = []
@@ -417,6 +437,7 @@ def _track_inference_progress(
 
         class ProgressTqdm(orig_tqdm):
             def update(self, n: int = 1):
+                _check_cancelled(cancel_event)
                 res = super().update(n)
                 if self.total:
                     tracker.update_tqdm(self.n, self.total, force=(self.n >= self.total))
@@ -444,11 +465,13 @@ def _track_inference_progress(
         orig_merge = chunk_mod.AudioChunker.merge_chunks
 
         def tracked_split(self_chunker, input_path, output_dir):
+            _check_cancelled(cancel_event)
             paths = orig_split(self_chunker, input_path, output_dir)
             tracker.set_chunks(self_chunker.chunk_duration_ms / 1000.0, len(paths))
             return paths
 
         def tracked_merge(self_chunker, chunk_paths, output_path):
+            _check_cancelled(cancel_event)
             tracker.on_merging()
             return orig_merge(self_chunker, chunk_paths, output_path)
 
@@ -482,6 +505,7 @@ def _track_inference_progress(
         orig_separate_file = separator._separate_file
 
         def tracked_separate_file(audio_file_path, custom_output_names=None, return_numpy=False):
+            _check_cancelled(cancel_event)
             try:
                 return orig_separate_file(audio_file_path, custom_output_names, return_numpy=return_numpy)
             finally:
@@ -510,7 +534,9 @@ def _run_separation_pass(
     device_tag: str,
     total_seconds: float | None,
     notify: ProgressCallback,
+    cancel_event: threading.Event | None = None,
 ) -> list[str]:
+    _check_cancelled(cancel_event)
     notify(f"Preparing {model_option.label} on {device_tag}", 0, 0.0)
     separator = _build_separator(
         model_option=model_option,
@@ -519,7 +545,9 @@ def _run_separation_pass(
         use_gpu=use_gpu,
         low_vram=low_vram,
         progress_callback=notify,
+        cancel_event=cancel_event,
     )
+    _check_cancelled(cancel_event)
     tracker = UnifiedAudioProgress(
         total_seconds=total_seconds,
         device_tag=device_tag,
@@ -527,7 +555,7 @@ def _run_separation_pass(
         notify=notify,
     )
     notify(f"Separating stems on {device_tag} ({model_option.label})", 0, 0.0)
-    with _track_inference_progress(separator, tracker):
+    with _track_inference_progress(separator, tracker, cancel_event=cancel_event):
         return separator.separate(str(source_path))
 
 
@@ -543,8 +571,10 @@ def separate_audio_file(
     duration_seconds: float | None = None,
     stage_callback: Callable[[str], None] | None = None,
     progress_callback: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[StemInfo], str]:
     """Run local stem separation and return ordered StemInfo entries + device label."""
+    _check_cancelled(cancel_event)
     model_option = resolve_model_choice(preset_key, model_name)
     preset = PRESETS[preset_key]
     hw = detect_hardware()
@@ -585,10 +615,14 @@ def separate_audio_file(
                 device_tag="GPU",
                 total_seconds=total_seconds,
                 notify=notify,
+                cancel_event=cancel_event,
             )
             device_used = gpu_label
+        except JobCancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001
             _clear_cuda_cache()
+            _check_cancelled(cancel_event)
             if device_mode == "gpu" or not _is_gpu_memory_error(exc):
                 raise
             for leftover in output_dir.glob(f"*.{output_format.lower()}"):
@@ -605,6 +639,7 @@ def separate_audio_file(
                 device_tag="CPU",
                 total_seconds=total_seconds,
                 notify=notify,
+                cancel_event=cancel_event,
             )
             device_used = "cpu (auto-fallback)"
         finally:
@@ -621,6 +656,7 @@ def separate_audio_file(
             device_tag="CPU",
             total_seconds=total_seconds,
             notify=notify,
+            cancel_event=cancel_event,
         )
         device_used = "cpu"
 
@@ -658,6 +694,7 @@ def run_job(
     source_path: Path,
     output_dir: Path,
     progress_callback: ProgressCallback,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[StemInfo], str]:
     """JobManager runner adapter."""
     return separate_audio_file(
@@ -670,4 +707,5 @@ def run_job(
         job_id=job.job_id,
         duration_seconds=job.duration_seconds,
         progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )

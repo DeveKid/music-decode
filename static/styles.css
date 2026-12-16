@@ -574,10 +574,18 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.75rem;
   color: var(--muted);
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .hidden {
@@ -661,6 +669,11 @@ button:disabled {
 .badge-failed {
   background: var(--danger-bg);
   color: var(--danger);
+}
+
+.badge-cancelled {
+  background: var(--surface-3);
+  color: var(--muted);
 }
 
 .empty-state {
@@ -759,29 +772,6 @@ button:disabled {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.75rem;
   color: var(--muted);
-}
-
-.quick-mix-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-.chip-btn {
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 0.76rem;
-}
-
-.chip-btn:hover {
-  border-color: var(--accent);
 }
 
 .decoder-status {

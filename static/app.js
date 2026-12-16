@@ -326,6 +326,11 @@ function startPolling(jobId) {
         state.pollTimer = null;
         el.submitBtn.disabled = !state.selectedFile;
         showStatusBanner(`Separation failed: ${job.error || "Unknown error"}`, "error");
+      } else if (job.status === "cancelled") {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        el.submitBtn.disabled = !state.selectedFile;
+        showStatusBanner(`Cancelled "${job.original_filename}".`, "info");
       }
     } catch (err) {
       console.error(err);
@@ -334,6 +339,28 @@ function startPolling(jobId) {
 
   check();
   state.pollTimer = setInterval(check, 1500);
+}
+
+async function cancelJob(jobId, btn = null) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Cancel failed");
+    updateJobStatusUI(data);
+    await fetchJobs();
+    if (data.status === "cancelled") {
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
+      el.submitBtn.disabled = !state.selectedFile;
+      showStatusBanner(`Cancelled "${data.original_filename}".`, "info");
+    }
+  } catch (err) {
+    showStatusBanner(`Cancel failed: ${err.message}`, "error");
+    if (btn) btn.disabled = false;
+  }
 }
 
 function formatElapsed(job) {
@@ -356,7 +383,15 @@ function formatCoverageText(job) {
 
 function updateJobStatusUI(job) {
   if (job.status === "queued") {
-    showStatusBanner(`Queued "${job.original_filename}"…`, "info");
+    el.activeStatus.className = "status-banner info";
+    el.activeStatus.innerHTML = `
+      <div class="status-row">
+        <span>Queued "${escapeHtml(job.original_filename)}"…</span>
+        <button type="button" class="btn-danger-ghost btn-sm" id="banner-cancel-btn">Cancel</button>
+      </div>
+    `;
+    const btn = document.getElementById("banner-cancel-btn");
+    if (btn) btn.addEventListener("click", () => cancelJob(job.job_id, btn));
     return;
   }
   if (job.status === "running") {
@@ -364,6 +399,7 @@ function updateJobStatusUI(job) {
     const coverage = formatCoverageText(job);
     const elapsed = formatElapsed(job);
     const title = job.stage || `Separating "${job.original_filename}"`;
+    const isCancelling = title.toLowerCase().startsWith("cancelling");
     el.activeStatus.className = "status-banner info";
     el.activeStatus.innerHTML = `
       <div class="progress-header">
@@ -374,10 +410,14 @@ function updateJobStatusUI(job) {
         <div class="progress-fill" style="width: ${pct}%"></div>
       </div>
       <div class="progress-metrics">
-        <span>${escapeHtml(coverage || job.original_filename)}</span>
-        <span>${elapsed ? `Elapsed ${escapeHtml(elapsed)}` : ""}</span>
+        <span>${escapeHtml(coverage || job.original_filename)}${elapsed ? ` · Elapsed ${escapeHtml(elapsed)}` : ""}</span>
+        <button type="button" class="btn-danger-ghost btn-sm" id="banner-cancel-btn" ${isCancelling ? "disabled" : ""}>
+          ${isCancelling ? "Cancelling…" : "Cancel"}
+        </button>
       </div>
     `;
+    const btn = document.getElementById("banner-cancel-btn");
+    if (btn && !isCancelling) btn.addEventListener("click", () => cancelJob(job.job_id, btn));
   }
 }
 
@@ -406,6 +446,8 @@ function renderJobsList() {
           ? "badge-completed"
           : job.status === "failed"
           ? "badge-failed"
+          : job.status === "cancelled"
+          ? "badge-cancelled"
           : "badge-running";
       const subParts = [job.preset_label || job.preset];
       if (job.model_name) {
@@ -424,10 +466,13 @@ function renderJobsList() {
         subParts.push(`${job.elapsed_seconds}s`);
       }
 
-      const actionBadge =
-        job.status === "failed"
-          ? `<button type="button" class="btn-secondary btn-sm retry-btn" data-retry-id="${escapeHtml(job.job_id)}">Retry</button>`
-          : "";
+      const canCancel = job.status === "queued" || job.status === "running";
+      const canRetry = job.status === "failed" || job.status === "cancelled";
+      const actionBadge = canCancel
+        ? `<button type="button" class="btn-danger-ghost btn-sm cancel-btn" data-cancel-id="${escapeHtml(job.job_id)}">Cancel</button>`
+        : canRetry
+        ? `<button type="button" class="btn-secondary btn-sm retry-btn" data-retry-id="${escapeHtml(job.job_id)}">Retry</button>`
+        : "";
       return `
         <div class="job-item ${isActive ? "active" : ""}" data-job-id="${escapeHtml(job.job_id)}">
           <div>
@@ -442,6 +487,13 @@ function renderJobsList() {
       `;
     })
     .join("");
+
+  el.jobsList.querySelectorAll(".cancel-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await cancelJob(btn.dataset.cancelId, btn);
+    });
+  });
 
   el.jobsList.querySelectorAll(".retry-btn").forEach((btn) => {
     btn.addEventListener("click", async (e) => {
@@ -469,6 +521,8 @@ function renderJobsList() {
         loadJobIntoMixer(job);
       } else if (job.status === "queued" || job.status === "running") {
         startPolling(job.job_id);
+      } else if (job.status === "cancelled") {
+        showStatusBanner(`Job "${job.original_filename}" was cancelled.`, "info");
       } else {
         showStatusBanner(`Job failed: ${job.error || "Unknown error"}`, "error");
       }
@@ -793,25 +847,6 @@ function setupMixerEvents() {
       state.mixer.pauseOffset = target;
       redrawAllWaveforms();
     }
-  });
-
-  document.querySelectorAll("[data-quickmix]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.quickmix;
-      const m = state.mixer;
-      if (!m.stems.length) return;
-      for (const s of m.stems) {
-        s.soloed = false;
-        s.muted = false;
-        if (mode === "vocals-only") {
-          s.muted = s.label !== "Vocals";
-        } else if (mode === "no-vocals") {
-          s.muted = s.label === "Vocals";
-        }
-      }
-      renderStemRows();
-      applyStemGains();
-    });
   });
 
   el.deleteJobBtn.addEventListener("click", async () => {

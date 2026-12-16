@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 import pytest
 
-from app.jobs import JobManager, StemInfo, sanitize_filename
+from app.jobs import JobCancelledError, JobManager, StemInfo, sanitize_filename
 
 
 def test_sanitize_filename_strips_directories_and_bad_chars() -> None:
@@ -77,3 +78,74 @@ def test_job_manager_persists_completed_job_and_builds_zip(tmp_path: Path) -> No
 
     assert manager_reloaded.delete_job(job.job_id) is True
     assert manager_reloaded.get_job(job.job_id) is None
+
+
+def test_cancel_queued_and_running_jobs_cleans_partials_and_allows_retry(tmp_path: Path) -> None:
+    uploads = tmp_path / "uploads"
+    outputs = tmp_path / "outputs"
+    started_event = threading.Event()
+
+    def make_source(job_id: str) -> Path:
+        up = uploads / job_id
+        up.mkdir(parents=True, exist_ok=True)
+        src = up / "song.wav"
+        src.write_bytes(b"RIFFdemo")
+        return src
+
+    def cancellable_runner(job, src_path: Path, out_dir: Path, update_stage, cancel_event=None):
+        if job.job_id == "job1":
+            started_event.set()
+            (out_dir / "partial.wav").write_bytes(b"partial")
+            assert cancel_event is not None
+            assert cancel_event.wait(timeout=3.0)
+            raise JobCancelledError("Cancelled in test")
+        v = out_dir / "song_(Vocals).wav"
+        v.write_bytes(b"vocals")
+        return [StemInfo("Vocals", v.name, v.stat().st_size, f"/api/jobs/{job.job_id}/stems/{v.name}")], "cpu"
+
+    manager = JobManager(uploads, outputs, cancellable_runner)
+    s1 = make_source("job1")
+    s2 = make_source("job2")
+
+    j1 = manager.enqueue(
+        job_id="job1",
+        source_path=s1,
+        original_filename="song.wav",
+        preset="2stem",
+        preset_label="2 Stems",
+        model_name="test-model",
+        output_format="wav",
+        device_requested="cpu",
+    )
+    assert started_event.wait(timeout=3.0)
+
+    j2 = manager.enqueue(
+        job_id="job2",
+        source_path=s2,
+        original_filename="queued.wav",
+        preset="2stem",
+        preset_label="2 Stems",
+        model_name="test-model",
+        output_format="wav",
+        device_requested="cpu",
+    )
+
+    cancelled_q = manager.cancel_job(j2.job_id)
+    assert cancelled_q is not None
+    assert cancelled_q.status == "cancelled"
+
+    cancelling_r = manager.cancel_job(j1.job_id)
+    assert cancelling_r is not None
+    assert cancelling_r.stage == "Cancelling…"
+
+    manager._queue.join()
+    assert manager.get_job(j1.job_id).status == "cancelled"
+    assert manager.get_job(j1.job_id).stems == []
+    assert not (outputs / "job1" / "partial.wav").exists()
+    assert manager.get_job(j2.job_id).status == "cancelled"
+
+    retried = manager.retry_job(j2.job_id)
+    assert retried is not None
+    assert retried.status == "queued"
+    manager._queue.join()
+    assert manager.get_job(j2.job_id).status == "completed"
