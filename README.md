@@ -1,6 +1,6 @@
 # StemCraft — Local Vocal & Instrument Stem Separator
 
-An open-source, **100% local** audio source separation studio and CLI built with Python, FastAPI, the Web Audio API, [`audio-separator`](https://github.com/nomadkaraoke/python-audio-separator), PyTorch, and FFmpeg.
+An open-source, **100% local** audio source separation studio and CLI developed using **AI agents**, built with Python, FastAPI, the Web Audio API, [`audio-separator`](https://github.com/nomadkaraoke/python-audio-separator), PyTorch, and FFmpeg.
 
 Separate songs into isolated **Vocals + Instrumental** or **multi-instrument stems** entirely on your own machine—no cloud uploads, subscriptions, or usage limits.
 
@@ -127,7 +127,7 @@ The browser opens automatically at **http://127.0.0.1:8000** once the backend is
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Local CPU, CUDA GPU, ONNX Runtime, and FFmpeg diagnostics |
 | `GET` | `/api/presets` | Available separation presets, output formats, and device modes |
-| `POST` | `/api/separate` | Multipart upload (`file`, `preset`, `output_format`, `device`) |
+| `POST` | `/api/separate` | Multipart upload (`file`, `preset`, `model_name`, `output_format`, `device`) |
 | `GET` | `/api/jobs` | List persisted separation jobs |
 | `GET` | `/api/jobs/{job_id}` | Poll job status, stage progress, and stem URLs |
 | `POST` | `/api/jobs/{job_id}/retry` | Retry a failed or interrupted job |
@@ -149,9 +149,11 @@ stemcraft/
 │   └── separator_service.py  # Model pre-downloader, low-VRAM tuning & separation
 ├── static/
 │   ├── index.html            # Web UI layout
-│   ├── styles.css            # Studio dark theme
-│   └── app.js                # Upload, polling, and Web Audio stem mixer
+│   ├── styles.css            # Light mode default + Dark theme
+│   └── app.js                # Upload, model selector, polling, and Web Audio mixer
 ├── tests/                    # Automated pytest suite
+├── AGENTS.md                 # Architecture & guidelines for AI coding agents
+├── launch.py                 # Cross-platform launcher (auto-opens browser)
 ├── separate.py               # CLI entry point
 ├── run.ps1                   # Windows PowerShell launcher
 └── requirements.txt          # Python dependencies
@@ -164,6 +166,12 @@ stemcraft/
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
+
+---
+
+## Built with AI Agents
+
+This project was designed, implemented, tested, and documented using AI coding agents. See [AGENTS.md](AGENTS.md) for architecture invariants, hardware constraints, and agent/contributor conventions.
 
 ---
 
