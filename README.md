@@ -6,6 +6,14 @@ Separate songs into isolated **Vocals + Instrumental** or **multi-instrument ste
 
 ---
 
+## Demo
+
+[![StemCraft Studio Demo](.github/demo-preview.png)](demo.mp4)
+
+> **▶ [Watch the full Demo Video with Audio (`demo.mp4`)](demo.mp4)** — shows track upload, AI model selection, live GPU separation progress, synced multi-stem waveform playback, and isolating Vocals vs. Instrumental in real time.
+
+---
+
 ## Features
 
 - **100% Local & Private:** Audio files stay on your machine. Once model weights are cached in `models/`, separation runs completely offline.
@@ -154,6 +162,7 @@ stemcraft/
 │   └── app.js                # Upload, model selector, polling, and Web Audio mixer
 ├── tests/                    # Automated pytest suite
 ├── AGENTS.md                 # Architecture & guidelines for AI coding agents
+├── demo.mp4                  # Screen recording demo (with audio)
 ├── launch.py                 # Cross-platform launcher (auto-opens browser)
 ├── separate.py               # CLI entry point
 ├── run.ps1                   # Windows PowerShell launcher
