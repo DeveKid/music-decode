@@ -1,4 +1,4 @@
-# Music Decode — Local Vocal & Instrument Stem Separator
+# StemCraft — Local Vocal & Instrument Stem Separator
 
 An open-source, **100% local** audio source separation studio and CLI built with Python, FastAPI, the Web Audio API, [`audio-separator`](https://github.com/nomadkaraoke/python-audio-separator), PyTorch, and FFmpeg.
 
@@ -43,8 +43,8 @@ Separate songs into isolated **Vocals + Instrumental** or **multi-instrument ste
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/DeveKid/music-decode.git
-cd music-decode
+git clone https://github.com/DeveKid/stemcraft.git
+cd stemcraft
 ```
 
 ### 2. Create a virtual environment
@@ -140,7 +140,7 @@ The browser opens automatically at **http://127.0.0.1:8000** once the backend is
 ## Project Structure
 
 ```text
-music-decode/
+stemcraft/
 ├── app/
 │   ├── config.py             # Paths, presets, and HuggingFace mirror map
 │   ├── ffmpeg_utils.py       # FFmpeg/FFprobe discovery and duration probing

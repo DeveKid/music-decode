@@ -39,7 +39,7 @@ def create_app(manager: JobManager | None = None) -> FastAPI:
         yield
 
     application = FastAPI(
-        title="Music Decode — Local Stem Separator",
+        title="StemCraft — Local Stem Separator",
         version="1.0.0",
         lifespan=lifespan,
     )

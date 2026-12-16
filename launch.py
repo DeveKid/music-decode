@@ -1,4 +1,4 @@
-"""Start the local Music Decode server and automatically open it in the browser."""
+"""Start the local StemCraft server and automatically open it in the browser."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _open_browser_when_ready(url: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Music Decode locally and open browser UI.")
+    parser = argparse.ArgumentParser(description="Run StemCraft locally and open browser UI.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser tab automatically")

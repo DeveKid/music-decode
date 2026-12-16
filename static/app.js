@@ -84,12 +84,15 @@ function formatTime(sec) {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem("music_decode_theme") || "light";
+  const saved =
+    localStorage.getItem("stemcraft_theme") ||
+    localStorage.getItem("music_decode_theme") ||
+    "light";
   applyTheme(saved);
   el.themeToggle.addEventListener("click", () => {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     applyTheme(next);
-    localStorage.setItem("music_decode_theme", next);
+    localStorage.setItem("stemcraft_theme", next);
     redrawAllWaveforms();
   });
 }
